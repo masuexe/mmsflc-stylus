@@ -70,6 +70,30 @@ local HID_BTN_EX0  = 32
 local HID_BTN_EX1  = 64
 
 local RR12_RNO1_SELECT = 3          -- CUSTOM_RNO_1_SELECT
+local RR12_RNO1_CARD_INFO = 5       -- CUSTOM_RNO_1_CARD_INFO
+local RR12_RNO1_ESCAPE1 = 6         -- CUSTOM_RNO_1_ESCAPE1
+local RR12_RNO1_SELECT_BROTHER = 11 -- CUSTOM_RNO_1_SELECT_BROTHER
+local RR12_RNO1_SELECT_STAR_TRIBE = 12 -- RR1: SELECT_STAR, RR2: SELECT_TRIBE
+
+local RR12_RNO2_BROTHER_SELECT = 0
+local RR12_RNO2_BROTHER_ROULETTE = 1
+local RR12_RNO2_BROTHER_BEST_COMBO = 2
+local RR12_RNO2_ESCAPE1_SELECT = 1
+local RR12_RNO2_ESCAPE1_DISENABLE = 2
+
+-- app.rr1.Define CUSTOM_ICON_SELECT_* bitmask
+local RR1_ICON_SEL_ENABLE    = 1
+local RR1_ICON_SEL_DISENABLE = 4
+local RR1_ICON_SEL_USED      = 8
+local RR1_ICON_SEL_BLANK     = 32
+local RR1_ICON_SEL_SELECTED  = 64
+
+-- app.rr2.Define CUSTOM_ICON_SELECT_* enum
+local RR2_ICON_SEL_ENABLE    = 0
+local RR2_ICON_SEL_DISENABLE = 1
+local RR2_ICON_SEL_SHIFT     = 2
+local RR2_ICON_SEL_SELECTED  = 3
+
 local RR3_RNO0_CARD_SELECT = 2      -- BTL_CSTM_RNO_0_CARD_SELECT
 local RR3_RNO1_CS_SELECT = 1        -- BTL_CSTM_RNO_1_CS_SELECT
 
@@ -716,6 +740,29 @@ local rr3_diag = {
     noise_idx = -1,
     indices_probed = false,
     last_click = "none",
+}
+
+local rr12_custom_diag = {
+    game = "None",
+    rno1 = -1,
+    rno2 = -1,
+    rno3 = -1,
+    cursor_idx = -1,
+    cursor_line = -1,
+    select_num = 0,
+    select_icon_id = -1,
+    select_card_id = 0,
+    roulette_id = -1,
+    roulette_cnt = 0,
+    brother_id = -1,
+    best_combo_id = 0,
+    star_or_tribe = "",
+    move_calls = 0,
+    select_key_calls = 0,
+    last_frame = -100,
+    last_action = "none",
+    icons_text = "",
+    card_list_text = "",
 }
 
 -- Gameplay Context Tracker (for granular Battle / Field / Menu keybind routing)
@@ -1820,45 +1867,227 @@ end
 -- ============================================================================
 -- PART 1: Battle Custom Screen (RR1 / RR2 / RR3)
 -- ============================================================================
+local RR12_DEFAULT_RECTS = {
+    [0] = { x = 6,   y = 8,   w = 79,  h = 71 },
+    [1] = { x = 89,  y = 8,   w = 79,  h = 71 },
+    [2] = { x = 172, y = 8,   w = 79,  h = 71 },
+    [3] = { x = 6,   y = 80,  w = 79,  h = 71 },
+    [4] = { x = 89,  y = 80,  w = 79,  h = 71 },
+    [5] = { x = 172, y = 80,  w = 79,  h = 71 },
+    [6] = { x = 192, y = 160, w = 62,  h = 28 }, -- OK (RR2 overrides w=64, h=32)
+    [7] = { x = 2,   y = 160, w = 188, h = 28 }, -- CANCEL (RR2 overrides w=186)
+}
+
+local function is_rr12_icon_enabled(icon, is_rr2, idx, sel_num)
+    -- OK (index 6) can always be pressed, even with 0 cards selected
+    if idx == 6 then return true end
+    -- CANCEL (index 7) cancels selected cards when sel_num > 0
+    if idx == 7 then return (sel_num or 0) > 0 end
+    if not icon then return true end
+
+    local px = safe_field(icon, "PosX") or 0
+    local py = safe_field(icon, "PosY") or 0
+    local en_flag = safe_field(icon, "EnableFlag") or 0
+    local st = safe_field(icon, "SelectType") or 0
+
+    -- MMSFLC port does not always populate mCustomIconWork fields; default to enabled
+    if en_flag == 0 and st == 0 and px == 0 and py == 0 then
+        return true
+    end
+
+    local st_ok
+    if is_rr2 then
+        st_ok = (st ~= RR2_ICON_SEL_DISENABLE)
+    else
+        st_ok = ((st & (RR1_ICON_SEL_DISENABLE | RR1_ICON_SEL_USED | RR1_ICON_SEL_BLANK)) == 0)
+    end
+    if en_flag ~= 0 or px == 0 then
+        return st_ok
+    end
+    return false
+end
+
+local function is_rr12_card_sliding(custom_obj, is_rr2, card_idx)
+    if card_idx < 0 or card_idx > 5 then return false end
+    local bcc = safe_field(custom_obj, "_BattleCardCustom")
+    if not bcc then return false end
+    if is_rr2 then
+        return safe_call(bcc, "isSliding", card_idx) == true
+    else
+        return safe_call(bcc, "isBattleCardSlideing", card_idx) == true
+    end
+end
+
+local function begin_rr12_pad_inject(custom_obj, mask)
+    local kt = safe_field(custom_obj, "mKeyTrg") or 0
+    local ko = safe_field(custom_obj, "mKeyOn") or 0
+    safe_set_field(custom_obj, "mKeyTrg", kt | mask)
+    safe_set_field(custom_obj, "mKeyOn", ko | mask)
+    pad_inject.active = true
+    pad_inject.mask = mask
+    pad_inject.restore_list = {}
+    state.injected_count = state.injected_count + 1
+    return true
+end
+
+local function end_rr12_pad_inject(armed)
+    if armed then
+        pad_inject.active = false
+        pad_inject.mask = 0
+    end
+end
+
+local function update_rr12_custom_diag(custom_obj, is_rr2)
+    rr12_custom_diag.game = is_rr2 and "RR2" or "RR1"
+    rr12_custom_diag.rno1 = safe_field(custom_obj, "mRno1") or -1
+    rr12_custom_diag.rno2 = safe_field(custom_obj, "mRno2") or -1
+    rr12_custom_diag.rno3 = safe_field(custom_obj, "mRno3") or -1
+    rr12_custom_diag.cursor_idx = safe_field(custom_obj, "mCursorIndex") or -1
+    rr12_custom_diag.cursor_line = safe_field(custom_obj, "mCursorLine") or -1
+    rr12_custom_diag.select_num = safe_field(custom_obj, "mSelectNum") or 0
+    rr12_custom_diag.select_icon_id = safe_field(custom_obj, "mSelectIconId") or -1
+    rr12_custom_diag.select_card_id = safe_field(custom_obj, "mSelectCardId") or 0
+    rr12_custom_diag.roulette_id = safe_field(custom_obj, "mSelectRouletteId") or -1
+    rr12_custom_diag.roulette_cnt = safe_field(custom_obj, "mRouletteCount") or 0
+    rr12_custom_diag.brother_id = safe_field(custom_obj, "mBrotherId") or -1
+    rr12_custom_diag.best_combo_id = safe_field(custom_obj, "mBestComboId") or 0
+    if is_rr2 then
+        rr12_custom_diag.star_or_tribe = string.format("tribe=%s", tostring(safe_field(custom_obj, "mTribeId")))
+    else
+        rr12_custom_diag.star_or_tribe = string.format("star=%s/%s flg=%s",
+            tostring(safe_field(custom_obj, "mStarId")),
+            tostring(safe_field(custom_obj, "mSelectStarId")),
+            tostring(safe_field(custom_obj, "mStarFlag")))
+    end
+
+    local icons = safe_field(custom_obj, "mCustomIconWork")
+    if icons then
+        local count = safe_call(icons, "get_Length") or 0
+        local parts = {}
+        for i = 0, math.min(count - 1, 7) do
+            local icon = safe_call(icons, "get_Item", i)
+            if icon then
+                local be = safe_field(icon, "BeFlag") or 0
+                local px = safe_field(icon, "PosX") or 0
+                local py = safe_field(icon, "PosY") or 0
+                local bx = safe_field(icon, "BaseX") or 0
+                local by = safe_field(icon, "BaseY") or 0
+                local en = safe_field(icon, "EnableFlag") or 0
+                local st = safe_field(icon, "SelectType") or 0
+                local bstr = (px == 0 and py == 0 and (bx ~= 0 or by ~= 0))
+                    and string.format("[%d,%d]", bx, by) or ""
+                table.insert(parts, string.format("%d:(%d,%d)%sb%de%dt%d", i, px, py, bstr, be, en, st))
+            end
+        end
+        rr12_custom_diag.icons_text = table.concat(parts, " ")
+    else
+        rr12_custom_diag.icons_text = "nil"
+    end
+
+    local bcc = safe_field(custom_obj, "_BattleCardCustom")
+    local card_list = bcc and safe_field(bcc, "_CardList")
+    if card_list then
+        local vis = safe_call(card_list, "get_ActualVisible")
+        local iw, ih = read_size(safe_call(card_list, "get_ItemSize"))
+        local cp = safe_call(card_list, "get_ItemControlPoint")
+        local items = safe_call(card_list, "get_ItemInstTbl") or safe_call(card_list, "get_Items")
+        local n_items = items and (safe_call(items, "get_Length") or 0) or 0
+        local p0, p6 = "nil", "nil"
+        if items and n_items > 0 then
+            local it0 = safe_call(items, "get_Item", 0)
+            if it0 then
+                local gx, gy = read_vec(safe_call(it0, "get_GlobalPosition"))
+                if gx and gy then
+                    p0 = string.format("(%.0f,%.0f)", gx, gy)
+                end
+            end
+            if n_items >= 7 then
+                local it6 = safe_call(items, "get_Item", 6)
+                if it6 then
+                    local gx, gy = read_vec(safe_call(it6, "get_GlobalPosition"))
+                    if gx and gy then
+                        p6 = string.format("(%.0f,%.0f)", gx, gy)
+                    end
+                end
+            end
+        end
+        rr12_custom_diag.card_list_text = string.format("vis=%s n=%d isz=%.0fx%.0f cp=%s p0=%s p6=%s",
+            tostring(vis), n_items, iw or 0, ih or 0, tostring(cp), p0, p6)
+    else
+        rr12_custom_diag.card_list_text = "none"
+    end
+
+    rr12_custom_diag.last_frame = state.frame_count
+end
+
 local function build_rr12_hitboxes(custom_obj, is_rr2)
     local boxes = {}
+    local sel_num = safe_field(custom_obj, "mSelectNum") or 0
     local icons = safe_field(custom_obj, "mCustomIconWork")
-    if not icons then return boxes end
-
-    local count = safe_call(icons, "get_Length") or 0
+    local count = icons and (safe_call(icons, "get_Length") or 0) or 0
     local ok_w = is_rr2 and 64 or 62
     local ok_h = is_rr2 and 32 or 28
     local cancel_w = is_rr2 and 186 or 190
     local cancel_h = 28
 
-    for i = 0, math.min(count - 1, 7) do
-        local icon = safe_call(icons, "get_Item", i)
-        if icon then
-            local be_flag = safe_field(icon, "BeFlag") or 0
-            local en_flag = safe_field(icon, "EnableFlag") or 0
-            local px = safe_field(icon, "PosX") or 0
-            local py = safe_field(icon, "PosY") or 0
-            local w, h, label
-            if i <= 5 then
-                w, h, label = 80, 70, string.format("Card %d", i + 1)
-            elseif i == 6 then
-                w, h, label = ok_w, ok_h, "OK"
+    for i = 0, 7 do
+        local icon = (icons and i < count) and safe_call(icons, "get_Item", i) or nil
+        local be_flag = icon and (safe_field(icon, "BeFlag") or 0) or 0
+        local en_flag = icon and (safe_field(icon, "EnableFlag") or 0) or 0
+        local sel_type = icon and (safe_field(icon, "SelectType") or 0) or 0
+        local px = icon and (safe_field(icon, "PosX") or 0) or 0
+        local py = icon and (safe_field(icon, "PosY") or 0) or 0
+        local bx = icon and (safe_field(icon, "BaseX") or 0) or 0
+        local by = icon and (safe_field(icon, "BaseY") or 0) or 0
+        local def = RR12_DEFAULT_RECTS[i]
+
+        local rx, ry, src
+        if i <= 5 then
+            -- Cards 0..5: use BaseX/BaseY first (PosX/PosY can hold stale/sliding coords like C1 overlapping C2)
+            if (bx > 0 or by > 0) and bx < NDS_W and by < NDS_H then
+                rx, ry, src = bx, by, "base"
             else
-                w, h, label = cancel_w, cancel_h, "CANCEL"
+                rx, ry, src = def.x, def.y, "fb"
             end
-            if be_flag ~= 0 then
-                table.insert(boxes, {
-                    id = i,
-                    label = label,
-                    x = px,
-                    y = py,
-                    w = w,
-                    h = h,
-                    enabled = (en_flag ~= 0),
-                    prio = i,
-                })
+        else
+            if (px > 0 or py > 0) and px < NDS_W and py < NDS_H then
+                rx, ry, src = px, py, "pos"
+            elseif (bx > 0 or by > 0) and bx < NDS_W and by < NDS_H then
+                rx, ry, src = bx, by, "base"
+            else
+                rx, ry, src = def.x, def.y, "fb"
             end
         end
+
+        local w, h, label
+        if i <= 5 then
+            if src == "fb" then
+                w, h = def.w, def.h
+            else
+                w, h = 80, 70
+            end
+            label = string.format("C%d[%s](e%d/t%d)", i + 1, src, en_flag, sel_type)
+        elseif i == 6 then
+            w, h = ok_w, ok_h
+            label = string.format("OK[%s](e%d)", src, en_flag)
+        else
+            w, h = cancel_w, cancel_h
+            label = string.format("CANCEL[%s](s%d)", src, sel_num)
+        end
+
+        table.insert(boxes, {
+            id = i,
+            label = label,
+            x = rx,
+            y = ry,
+            w = w,
+            h = h,
+            enabled = is_rr12_icon_enabled(icon, is_rr2, i, sel_num),
+            be_flag = be_flag,
+            en_flag = en_flag,
+            select_type = sel_type,
+            prio = i,
+        })
     end
     return boxes
 end
@@ -1873,10 +2102,11 @@ local function find_hit_rr12(boxes, nx, ny)
     return nil
 end
 
-local function handle_rr12_custom(custom_obj, is_rr2)
-    if not cfg.enabled or not cfg.enable_custom_screen then return end
+local function handle_rr12_custom_select_pre(custom_obj, is_rr2)
+    rr12_custom_diag.select_key_calls = rr12_custom_diag.select_key_calls + 1
+    if not cfg.enabled or not cfg.enable_custom_screen then return false end
     local rno1 = safe_field(custom_obj, "mRno1")
-    if rno1 ~= RR12_RNO1_SELECT then return end
+    if rno1 ~= RR12_RNO1_SELECT then return false end
 
     state.active_game = is_rr2 and "RR2" or "RR1"
     state.in_custom_select = true
@@ -1889,45 +2119,148 @@ local function handle_rr12_custom(custom_obj, is_rr2)
     state.hovered_id = hit and hit.id or nil
 
     local cur_idx = safe_field(custom_obj, "mCursorIndex")
-    local key_trg = safe_field(custom_obj, "mKeyTrg") or 0
-
-    if hit and should_hover_move_cursor() and cur_idx ~= hit.id then
+    if hit and hit.id <= 6 and should_hover_move_cursor() and cur_idx ~= hit.id then
         safe_set_field(custom_obj, "mCursorIndex", hit.id)
         safe_call(custom_obj, "setCustomCursorLineIndex")
         safe_call(custom_obj, "transCustomSelectCursor")
     end
 
+    local armed = false
     if state.pending_lclick then
         state.pending_lclick = false
         if hit then
-            safe_set_field(custom_obj, "mCursorIndex", hit.id)
-            safe_call(custom_obj, "setCustomCursorLineIndex")
-            safe_call(custom_obj, "transCustomSelectCursor")
-            safe_set_field(custom_obj, "mKeyTrg", key_trg | KEY_A)
-            state.injected_count = state.injected_count + 1
+            if hit.id <= 5 then
+                local sld = is_rr12_card_sliding(custom_obj, is_rr2, hit.id)
+                safe_set_field(custom_obj, "mCursorIndex", hit.id)
+                safe_call(custom_obj, "setCustomCursorLineIndex")
+                safe_call(custom_obj, "transCustomSelectCursor")
+                armed = begin_rr12_pad_inject(custom_obj, KEY_A)
+                rr12_custom_diag.last_action = string.format("Select C%d en=%s sld=%s",
+                    hit.id + 1, tostring(hit.enabled), tostring(sld))
+            elseif hit.id == 6 then
+                safe_set_field(custom_obj, "mCursorIndex", hit.id)
+                safe_call(custom_obj, "setCustomCursorLineIndex")
+                safe_call(custom_obj, "transCustomSelectCursor")
+                armed = begin_rr12_pad_inject(custom_obj, KEY_A)
+                rr12_custom_diag.last_action = "OK"
+            elseif hit.id == 7 then
+                local sel_num = safe_field(custom_obj, "mSelectNum") or 0
+                if sel_num > 0 then
+                    armed = begin_rr12_pad_inject(custom_obj, KEY_B)
+                    rr12_custom_diag.last_action = "CANCEL(B) sel=" .. tostring(sel_num)
+                elseif hit.enabled then
+                    safe_set_field(custom_obj, "mCursorIndex", hit.id)
+                    safe_call(custom_obj, "setCustomCursorLineIndex")
+                    safe_call(custom_obj, "transCustomSelectCursor")
+                    armed = begin_rr12_pad_inject(custom_obj, KEY_A)
+                    rr12_custom_diag.last_action = "CANCEL(A) sel=0"
+                end
+            end
         end
-    end
-
-    if state.pending_rclick then
+    elseif state.pending_rclick then
         state.pending_rclick = false
         if cfg.right_click_cancel and state.in_sub then
-            local kt = safe_field(custom_obj, "mKeyTrg") or 0
-            safe_set_field(custom_obj, "mKeyTrg", kt | KEY_B)
-            state.injected_count = state.injected_count + 1
+            armed = begin_rr12_pad_inject(custom_obj, KEY_B)
+            rr12_custom_diag.last_action = "RClick(B)"
         end
-    end
-
-    if state.pending_mclick then
+    elseif state.pending_mclick then
         state.pending_mclick = false
         if cfg.middle_click_info and hit and hit.id <= 5 then
             safe_set_field(custom_obj, "mCursorIndex", hit.id)
             safe_call(custom_obj, "setCustomCursorLineIndex")
             safe_call(custom_obj, "transCustomSelectCursor")
-            local kt = safe_field(custom_obj, "mKeyTrg") or 0
-            safe_set_field(custom_obj, "mKeyTrg", kt | KEY_Y)
-            state.injected_count = state.injected_count + 1
+            armed = begin_rr12_pad_inject(custom_obj, KEY_Y)
+            rr12_custom_diag.last_action = "MClickInfo(Y) C" .. (hit.id + 1)
         end
     end
+
+    return armed
+end
+
+local function handle_rr12_custom_select_post(armed)
+    end_rr12_pad_inject(armed)
+end
+
+local function handle_rr12_custom_move_pre(custom_obj, is_rr2)
+    rr12_custom_diag.move_calls = rr12_custom_diag.move_calls + 1
+    update_rr12_custom_diag(custom_obj, is_rr2)
+    if not cfg.enabled or not cfg.enable_custom_screen then return false end
+
+    local rno1 = safe_field(custom_obj, "mRno1") or -1
+    local rno2 = safe_field(custom_obj, "mRno2") or -1
+    local game_name = is_rr2 and "RR2" or "RR1"
+
+    if rno1 == RR12_RNO1_CARD_INFO then
+        state.active_game = game_name
+        state.in_custom_select = true
+        state.last_custom_frame = state.frame_count
+        state.custom_hitboxes = {
+            { id = 100, label = "TAP TO CLOSE INFO (B)", x = 0, y = 0, w = NDS_W, h = NDS_H, enabled = true, prio = 1 },
+        }
+        state.hovered_id = state.in_sub and 100 or nil
+        if (state.pending_lclick or (state.pending_rclick and cfg.right_click_cancel)) and state.in_sub then
+            state.pending_lclick = false
+            state.pending_rclick = false
+            rr12_custom_diag.last_action = "CardInfo Close(B)"
+            return begin_rr12_pad_inject(custom_obj, KEY_B)
+        end
+    elseif rno1 == RR12_RNO1_ESCAPE1 and rno2 == RR12_RNO2_ESCAPE1_DISENABLE and (not state.in_choice_dialog) then
+        state.active_game = game_name
+        state.in_custom_select = true
+        state.last_custom_frame = state.frame_count
+        state.custom_hitboxes = {
+            { id = 101, label = "TAP TO CONTINUE (A)", x = 0, y = 0, w = NDS_W, h = NDS_H, enabled = true, prio = 1 },
+        }
+        state.hovered_id = state.in_sub and 101 or nil
+        local _, in_main = get_screen_mouse_coords(0)
+        if state.pending_lclick and (state.in_sub or in_main) then
+            state.pending_lclick = false
+            rr12_custom_diag.last_action = "EscapeDisenable(A)"
+            return begin_rr12_pad_inject(custom_obj, KEY_A)
+        end
+    elseif rno1 == RR12_RNO1_SELECT_BROTHER then
+        state.active_game = game_name
+        state.in_custom_select = true
+        state.last_custom_frame = state.frame_count
+        if rno2 == RR12_RNO2_BROTHER_ROULETTE then
+            state.custom_hitboxes = {
+                { id = 102, label = "TAP TO STOP ROULETTE (A)", x = 0, y = 0, w = NDS_W, h = NDS_H, enabled = true, prio = 1 },
+            }
+            state.hovered_id = state.in_sub and 102 or nil
+            if state.pending_lclick and state.in_sub then
+                state.pending_lclick = false
+                rr12_custom_diag.last_action = "StopRoulette(A)"
+                return begin_rr12_pad_inject(custom_obj, KEY_A)
+            end
+        else
+            state.custom_hitboxes = build_rr12_hitboxes(custom_obj, is_rr2)
+            local hit = find_hit_rr12(state.custom_hitboxes, state.nds_x, state.nds_y)
+            state.hovered_id = hit and hit.id or nil
+            if state.pending_rclick and cfg.right_click_cancel and state.in_sub then
+                state.pending_rclick = false
+                rr12_custom_diag.last_action = "Brother RClick(B)"
+                return begin_rr12_pad_inject(custom_obj, KEY_B)
+            end
+        end
+    elseif rno1 == RR12_RNO1_SELECT_STAR_TRIBE then
+        state.active_game = game_name
+        state.in_custom_select = true
+        state.last_custom_frame = state.frame_count
+        state.custom_hitboxes = build_rr12_hitboxes(custom_obj, is_rr2)
+        local hit = find_hit_rr12(state.custom_hitboxes, state.nds_x, state.nds_y)
+        state.hovered_id = hit and hit.id or nil
+        if state.pending_rclick and cfg.right_click_cancel and state.in_sub then
+            state.pending_rclick = false
+            rr12_custom_diag.last_action = "StarTribe RClick(B)"
+            return begin_rr12_pad_inject(custom_obj, KEY_B)
+        end
+    end
+
+    return false
+end
+
+local function handle_rr12_custom_move_post(armed)
+    end_rr12_pad_inject(armed)
 end
 
 local function build_rr3_hitboxes(custom_obj)
@@ -3592,20 +3925,55 @@ for _, mname in ipairs({ "mainSubMenu", "mainSubFolder", "mainSubInput", "mainPa
 end
 
 -- Battle Custom Screen Hooks
-install_hook("app.rr1.cCustom", "procCustomSelectKey",
+local rr12_move_inj_stack = {}
+local rr12_sel_inj_stack = {}
+
+install_hook("app.rr1.cCustom", "moveCustomMove",
     function(args)
         local obj = sdk.to_managed_object(args[2])
-        if obj then handle_rr12_custom(obj, false) end
+        local armed = obj and handle_rr12_custom_move_pre(obj, false) or false
+        table.insert(rr12_move_inj_stack, armed)
     end,
-    function(retval) return retval end
+    function(retval)
+        handle_rr12_custom_move_post(table.remove(rr12_move_inj_stack))
+        return retval
+    end
 )
 
-install_hook("app.rr2.cCustom", "procCustomSelectKey",
+install_hook("app.rr2.cCustom", "moveCustomMove",
     function(args)
         local obj = sdk.to_managed_object(args[2])
-        if obj then handle_rr12_custom(obj, true) end
+        local armed = obj and handle_rr12_custom_move_pre(obj, true) or false
+        table.insert(rr12_move_inj_stack, armed)
     end,
-    function(retval) return retval end
+    function(retval)
+        handle_rr12_custom_move_post(table.remove(rr12_move_inj_stack))
+        return retval
+    end
+)
+
+install_hook("app.rr1.cCustom", "moveCustomMoveSelect",
+    function(args)
+        local obj = sdk.to_managed_object(args[2])
+        local armed = obj and handle_rr12_custom_select_pre(obj, false) or false
+        table.insert(rr12_sel_inj_stack, armed)
+    end,
+    function(retval)
+        handle_rr12_custom_select_post(table.remove(rr12_sel_inj_stack))
+        return retval
+    end
+)
+
+install_hook("app.rr2.cCustom", "moveCustomMoveSelect",
+    function(args)
+        local obj = sdk.to_managed_object(args[2])
+        local armed = obj and handle_rr12_custom_select_pre(obj, true) or false
+        table.insert(rr12_sel_inj_stack, armed)
+    end,
+    function(retval)
+        handle_rr12_custom_select_post(table.remove(rr12_sel_inj_stack))
+        return retval
+    end
 )
 
 install_hook("app.rr3.cBattleCustom", "moveCardSelect01",
@@ -3864,6 +4232,14 @@ re.on_frame(function()
                 state.active_game, state.active_mode, pointer.type, ctx.current, ctx.source,
                 state.nds_x, state.nds_y, format_ds_mask(ctx.last_custom_mask))
             draw.text(hud, r.x + 6, r.y + 6, 0xFFFFFFFF)
+            if (state.frame_count - rr12_custom_diag.last_frame) <= 3 then
+                local hud12 = string.format("RR12Custom[%s] rno=%d/%d/%d cur=%d(L%d) sel=%d br=%d rlt=%d(%d) %s | %s",
+                    rr12_custom_diag.game, rr12_custom_diag.rno1, rr12_custom_diag.rno2, rr12_custom_diag.rno3,
+                    rr12_custom_diag.cursor_idx, rr12_custom_diag.cursor_line, rr12_custom_diag.select_num,
+                    rr12_custom_diag.brother_id, rr12_custom_diag.roulette_id, rr12_custom_diag.roulette_cnt,
+                    rr12_custom_diag.star_or_tribe, rr12_custom_diag.last_action)
+                draw.text(hud12, r.x + 6, r.y + 22, 0xFF00FFFF)
+            end
         end
 
         if state.in_choice_dialog then
@@ -4180,6 +4556,16 @@ re.on_draw_ui(function()
             if rr3_diag.last_click ~= "none" then
                 imgui.text("RR3Sub LastClick: " .. rr3_diag.last_click)
             end
+        end
+        if rr12_custom_diag.move_calls > 0 or rr12_custom_diag.select_key_calls > 0 then
+            imgui.text(string.format("RR12Custom[%s]: rno=%d/%d/%d move=%d selKey=%d | cur=%d(L%d) sel=%d | %s",
+                rr12_custom_diag.game, rr12_custom_diag.rno1, rr12_custom_diag.rno2, rr12_custom_diag.rno3,
+                rr12_custom_diag.move_calls, rr12_custom_diag.select_key_calls,
+                rr12_custom_diag.cursor_idx, rr12_custom_diag.cursor_line,
+                rr12_custom_diag.select_num, rr12_custom_diag.star_or_tribe))
+            imgui.text(string.format("RR12Custom Act: %s | CardList: %s",
+                rr12_custom_diag.last_action, rr12_custom_diag.card_list_text))
+            imgui.text("RR12Custom Icons: " .. rr12_custom_diag.icons_text)
         end
 
         imgui.tree_pop()
