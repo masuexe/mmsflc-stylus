@@ -1,11 +1,367 @@
 -- mmsflc_stylus.lua
--- MMSFLC Stylus - Nintendo DS Stylus / Mouse Control Mod for Mega Man Star Force Legacy Collection (v0.5)
+-- MMSFLC Stylus - Nintendo DS Stylus / Mouse / Touch Control & Context-Split Keybind Mod
+-- for Mega Man Star Force Legacy Collection (v0.7)
 -- Features:
---   1. Battle Custom Screen card selection (SF1 / SF2 / SF3)
---   2. In-game Choice Dialogs via MessageDataPlayer / SelectionWindow / cMsgSelect (SF1 / SF2 / SF3)
---   3. Click Dialogue Window to advance text
+--   1. Dual-Modality Unified Pointer (Mouse + Native Touchscreen with Mouse Promotion Guard & Touch Slop)
+--   2. Battle Custom Screen card selection (SF1 / SF2 / SF3)
+--   3. In-game Choice Dialogs & Dialogue Windows (SF1 / SF2 / SF3)
+--   4. SF1/SF2 Field Touch Access (app.cTouchAccessManager: Wave Holes / Comps / Antennas / Warps)
+--   5. SF3 Universal SubScreens & Popups (app.rr3.cSubscrnPrmTouch / PopFinger / PopNumkey)
+--   6. Context-Split Granular Keybinds (Battle / Field / Menu) with full Mouse Button support (M1-M5, Wheel)
 
-local MOD_NAME = "MMSFLC Stylus (v0.5)"
+local MOD_NAME = "MMSFLC Stylus (v0.7)"
+local CONFIG_PATH = "mmsflc_stylus.json"
+
+-- ============================================================================
+-- Constants (verified from il2cpp_dump.json & in-game calibration)
+-- ============================================================================
+local NDS_W = 256.0
+local NDS_H = 192.0
+local VIRTUAL_W = 1920.0
+local VIRTUAL_H = 1080.0
+local BASE_SCREEN_W = 1440.0
+local BASE_SCREEN_H = 1080.0
+
+-- Nintendo DS Pad Bitmask (app.Define)
+local KEY_A      = 1     -- 0x0001
+local KEY_B      = 2     -- 0x0002
+local KEY_SELECT = 4     -- 0x0004
+local KEY_START  = 8     -- 0x0008
+local KEY_RIGHT  = 16    -- 0x0010
+local KEY_LEFT   = 32    -- 0x0020
+local KEY_UP     = 64    -- 0x0040
+local KEY_DOWN   = 128   -- 0x0080
+local KEY_R      = 256   -- 0x0100
+local KEY_L      = 512   -- 0x0200
+local KEY_X      = 1024  -- 0x0400
+local KEY_Y      = 2048  -- 0x0800
+
+-- app.IngameInputKey.KEY (0..11) -> Nintendo DS Pad Bitmask
+local INGAME_KEY_TO_DS_BIT = {
+    [0]  = KEY_UP,
+    [1]  = KEY_DOWN,
+    [2]  = KEY_LEFT,
+    [3]  = KEY_RIGHT,
+    [4]  = KEY_A,
+    [5]  = KEY_B,
+    [6]  = KEY_X,
+    [7]  = KEY_Y,
+    [8]  = KEY_L,
+    [9]  = KEY_R,
+    [10] = KEY_START,
+    [11] = KEY_SELECT,
+}
+
+local ACE_MKB_L_CLICK    = 0
+local ACE_MKB_R_CLICK    = 1
+local ACE_MKB_C_CLICK    = 2
+local ACE_MKB_WHEEL_UP   = 3
+local ACE_MKB_WHEEL_DOWN = 4
+local ACE_MKB_SIDE_1     = 5
+local ACE_MKB_SIDE_2     = 6
+
+-- via.hid.MouseButton bitmask
+local HID_BTN_L    = 1
+local HID_BTN_R    = 2
+local HID_BTN_M    = 4
+local HID_BTN_WUP  = 8
+local HID_BTN_WDN  = 16
+local HID_BTN_EX0  = 32
+local HID_BTN_EX1  = 64
+
+local RR12_RNO1_SELECT = 3          -- CUSTOM_RNO_1_SELECT
+local RR3_RNO0_CARD_SELECT = 2      -- BTL_CSTM_RNO_0_CARD_SELECT
+local RR3_RNO1_CS_SELECT = 1        -- BTL_CSTM_RNO_1_CS_SELECT
+
+local RR3_ITEM_OK = 8
+local RR3_ITEM_METEOR = 9
+
+-- app.GameMainRno0 constants (RR1 / RR2)
+local RR12_GAMEMAIN_GAME           = 3
+local RR12_GAMEMAIN_BATTLE         = 4
+local RR12_GAMEMAIN_NETWORK_BATTLE = 20
+
+-- app.rr1.BATTLE_RNO / app.rr2.BATTLE_RNO & BATTLE_RNO_MOVE
+local RR12_BATTLE_RNO_MOVE          = 1
+local RR12_BATTLE_RNO_MOVE_CUSTOM   = 0
+local RR12_BATTLE_RNO_MOVE_BATTLING = 2
+
+-- ============================================================================
+-- Unified Mouse & Keyboard Key Catalog (ace.ACE_MKB_KEY.INDEX + via.hid.*)
+-- ============================================================================
+local KEY_DEFS = {
+    { id = "NONE",       label = "---",              ace = -1,  is_mouse = false },
+
+    -- Mouse Buttons & Wheel
+    { id = "M1",         label = "M1 (Left Click)",  ace = 0,   mouse_bit = HID_BTN_L,   is_mouse = true },
+    { id = "M2",         label = "M2 (Right Click)", ace = 1,   mouse_bit = HID_BTN_R,   is_mouse = true },
+    { id = "M3",         label = "M3 (Middle)",      ace = 2,   mouse_bit = HID_BTN_M,   is_mouse = true },
+    { id = "M4",         label = "M4 (Side 1)",      ace = 5,   mouse_bit = HID_BTN_EX0, is_mouse = true },
+    { id = "M5",         label = "M5 (Side 2)",      ace = 6,   mouse_bit = HID_BTN_EX1, is_mouse = true },
+    { id = "WHEEL_UP",   label = "Wheel Up",         ace = 3,   mouse_bit = HID_BTN_WUP, is_mouse = true, is_wheel = true },
+    { id = "WHEEL_DOWN", label = "Wheel Down",       ace = 4,   mouse_bit = HID_BTN_WDN, is_mouse = true, is_wheel = true },
+
+    -- Letters A-Z (ace 7..32, via.hid.KeyboardKey 65..90)
+    { id = "A", label = "A", ace = 7,  vk = 65 },
+    { id = "B", label = "B", ace = 8,  vk = 66 },
+    { id = "C", label = "C", ace = 9,  vk = 67 },
+    { id = "D", label = "D", ace = 10, vk = 68 },
+    { id = "E", label = "E", ace = 11, vk = 69 },
+    { id = "F", label = "F", ace = 12, vk = 70 },
+    { id = "G", label = "G", ace = 13, vk = 71 },
+    { id = "H", label = "H", ace = 14, vk = 72 },
+    { id = "I", label = "I", ace = 15, vk = 73 },
+    { id = "J", label = "J", ace = 16, vk = 74 },
+    { id = "K", label = "K", ace = 17, vk = 75 },
+    { id = "L", label = "L", ace = 18, vk = 76 },
+    { id = "M", label = "M", ace = 19, vk = 77 },
+    { id = "N", label = "N", ace = 20, vk = 78 },
+    { id = "O", label = "O", ace = 21, vk = 79 },
+    { id = "P", label = "P", ace = 22, vk = 80 },
+    { id = "Q", label = "Q", ace = 23, vk = 81 },
+    { id = "R", label = "R", ace = 24, vk = 82 },
+    { id = "S", label = "S", ace = 25, vk = 83 },
+    { id = "T", label = "T", ace = 26, vk = 84 },
+    { id = "U", label = "U", ace = 27, vk = 85 },
+    { id = "V", label = "V", ace = 28, vk = 86 },
+    { id = "W", label = "W", ace = 29, vk = 87 },
+    { id = "X", label = "X", ace = 30, vk = 88 },
+    { id = "Y", label = "Y", ace = 31, vk = 89 },
+    { id = "Z", label = "Z", ace = 32, vk = 90 },
+
+    -- Top-Row Digits 0-9 (ace 33..42, vk 48..57)
+    { id = "ALPHA0", label = "0", ace = 33, vk = 48 },
+    { id = "ALPHA1", label = "1", ace = 34, vk = 49 },
+    { id = "ALPHA2", label = "2", ace = 35, vk = 50 },
+    { id = "ALPHA3", label = "3", ace = 36, vk = 51 },
+    { id = "ALPHA4", label = "4", ace = 37, vk = 52 },
+    { id = "ALPHA5", label = "5", ace = 38, vk = 53 },
+    { id = "ALPHA6", label = "6", ace = 39, vk = 54 },
+    { id = "ALPHA7", label = "7", ace = 40, vk = 55 },
+    { id = "ALPHA8", label = "8", ace = 41, vk = 56 },
+    { id = "ALPHA9", label = "9", ace = 42, vk = 57 },
+
+    -- Numpad 0-9 (ace 43..52, vk 96..105)
+    { id = "NUM0", label = "Num 0", ace = 43, vk = 96 },
+    { id = "NUM1", label = "Num 1", ace = 44, vk = 97 },
+    { id = "NUM2", label = "Num 2", ace = 45, vk = 98 },
+    { id = "NUM3", label = "Num 3", ace = 46, vk = 99 },
+    { id = "NUM4", label = "Num 4", ace = 47, vk = 100 },
+    { id = "NUM5", label = "Num 5", ace = 48, vk = 101 },
+    { id = "NUM6", label = "Num 6", ace = 49, vk = 102 },
+    { id = "NUM7", label = "Num 7", ace = 50, vk = 103 },
+    { id = "NUM8", label = "Num 8", ace = 51, vk = 104 },
+    { id = "NUM9", label = "Num 9", ace = 52, vk = 105 },
+
+    -- Function Keys F1-F12 (ace 53..64, vk 112..123)
+    { id = "F1",  label = "F1",  ace = 53, vk = 112 },
+    { id = "F2",  label = "F2",  ace = 54, vk = 113 },
+    { id = "F3",  label = "F3",  ace = 55, vk = 114 },
+    { id = "F4",  label = "F4",  ace = 56, vk = 115 },
+    { id = "F5",  label = "F5",  ace = 57, vk = 116 },
+    { id = "F6",  label = "F6",  ace = 58, vk = 117 },
+    { id = "F7",  label = "F7",  ace = 59, vk = 118 },
+    { id = "F8",  label = "F8",  ace = 60, vk = 119 },
+    { id = "F9",  label = "F9",  ace = 61, vk = 120 },
+    { id = "F10", label = "F10", ace = 62, vk = 121 },
+    { id = "F11", label = "F11", ace = 63, vk = 122 },
+    { id = "F12", label = "F12", ace = 64, vk = 123 },
+
+    -- Control, Modifiers & Navigation
+    { id = "ENTER",      label = "Enter",     ace = 65, vk = 13 },
+    { id = "TAB",        label = "Tab",       ace = 66, vk = 9 },
+    { id = "SPACE",      label = "Space",     ace = 67, vk = 32 },
+    { id = "BACK_SPACE", label = "Backspace", ace = 68, vk = 8 },
+    { id = "L_SHIFT",    label = "LShift",    ace = 69, vk = 160 },
+    { id = "R_SHIFT",    label = "RShift",    ace = 70, vk = 161 },
+    { id = "L_CTRL",     label = "LCtrl",     ace = 71, vk = 162 },
+    { id = "R_CTRL",     label = "RCtrl",     ace = 72, vk = 163 },
+    { id = "L_ALT",      label = "LAlt",      ace = 73, vk = 164 },
+    { id = "R_ALT",      label = "RAlt",      ace = 74, vk = 165 },
+    { id = "UP",         label = "Up",        ace = 75, vk = 38 },
+    { id = "DOWN",       label = "Down",      ace = 76, vk = 40 },
+    { id = "LEFT",       label = "Left",      ace = 77, vk = 37 },
+    { id = "RIGHT",      label = "Right",     ace = 78, vk = 39 },
+    { id = "ESCAPE",     label = "Esc",       ace = 79, vk = 27 },
+    { id = "CAPITAL",    label = "CapsLock",  ace = 80, vk = 20 },
+    { id = "PAUSE",      label = "Pause",     ace = 82, vk = 19 },
+    { id = "DELETE",     label = "Delete",    ace = 84, vk = 46 },
+    { id = "HOME",       label = "Home",      ace = 85, vk = 36 },
+    { id = "END",        label = "End",       ace = 86, vk = 35 },
+    { id = "PAGE_UP",    label = "PgUp",      ace = 87, vk = 33 },
+    { id = "PAGE_DOWN",  label = "PgDn",      ace = 88, vk = 34 },
+
+    -- Numpad Operators & Punctuation
+    { id = "MULTIPLY",   label = "Num *",     ace = 90,  vk = 106 },
+    { id = "ADD",        label = "Num +",     ace = 91,  vk = 107 },
+    { id = "SUBTRACT",   label = "Num -",     ace = 92,  vk = 109 },
+    { id = "DECIMAL",    label = "Num .",     ace = 93,  vk = 110 },
+    { id = "DIVIDE",     label = "Num /",     ace = 94,  vk = 111 },
+    { id = "NUM_ENTER",  label = "Num Enter", ace = 95,  vk = 146 },
+    { id = "OEM_1",      label = ";",         ace = 96,  vk = 186 },
+    { id = "OEM_PLUS",   label = "=",         ace = 97,  vk = 187 },
+    { id = "OEM_COMMA",  label = ",",         ace = 98,  vk = 188 },
+    { id = "OEM_MINUS",  label = "-",         ace = 99,  vk = 189 },
+    { id = "OEM_PERIOD", label = ".",         ace = 100, vk = 190 },
+    { id = "OEM_2",      label = "/",         ace = 101, vk = 191 },
+    { id = "OEM_3",      label = "`",         ace = 102, vk = 192 },
+    { id = "OEM_4",      label = "[",         ace = 103, vk = 219 },
+    { id = "OEM_6",      label = "]",         ace = 104, vk = 221 },
+    { id = "OEM_7",      label = "'",         ace = 105, vk = 222 },
+}
+
+local KEY_BY_ID = {}
+local SCAN_KEY_IDS = {} -- all bindable keys excluding NONE (used during interactive rebind)
+for _, kd in ipairs(KEY_DEFS) do
+    KEY_BY_ID[kd.id] = kd
+    if kd.id ~= "NONE" then
+        table.insert(SCAN_KEY_IDS, kd.id)
+    end
+end
+
+-- ============================================================================
+-- Granular Context-Split Actions & Presets
+-- ============================================================================
+local CONTEXT_ACTIONS = {
+    BATTLE = {
+        { id = "btl_buster",   label = "Fire Mega Buster (B)",      ds_bit = KEY_B },
+        { id = "btl_card",     label = "Use Battle Card (A)",       ds_bit = KEY_A },
+        { id = "btl_shield",   label = "Shield / Lock-On (Y)",      ds_bit = KEY_Y },
+        { id = "btl_up",       label = "Move Up / Dir (Up)",        ds_bit = KEY_UP },
+        { id = "btl_down",     label = "Move Down / Dir (Down)",    ds_bit = KEY_DOWN },
+        { id = "btl_left",     label = "Move Left (Left)",          ds_bit = KEY_LEFT },
+        { id = "btl_right",    label = "Move Right (Right)",        ds_bit = KEY_RIGHT },
+        { id = "btl_custom_l", label = "Open Custom Screen (L)",    ds_bit = KEY_L },
+        { id = "btl_custom_r", label = "Open Custom / Sub (R)",     ds_bit = KEY_R },
+        { id = "btl_special",  label = "Battle Special (X)",        ds_bit = KEY_X },
+        { id = "btl_pause",    label = "Pause Battle (Start)",      ds_bit = KEY_START },
+        { id = "btl_select",   label = "Battle Select (Select)",    ds_bit = KEY_SELECT },
+    },
+    FIELD = {
+        { id = "fld_up",       label = "Move Up (Up)",              ds_bit = KEY_UP },
+        { id = "fld_down",     label = "Move Down (Down)",          ds_bit = KEY_DOWN },
+        { id = "fld_left",     label = "Move Left (Left)",          ds_bit = KEY_LEFT },
+        { id = "fld_right",    label = "Move Right (Right)",        ds_bit = KEY_RIGHT },
+        { id = "fld_interact", label = "Interact / Talk (A)",       ds_bit = KEY_A },
+        { id = "fld_dash",     label = "Dash / Run (B)",            ds_bit = KEY_B },
+        { id = "fld_cancel",   label = "Cancel / Wave Out (B)",     ds_bit = KEY_B },
+        { id = "fld_menu",     label = "Open Menu / Transer (X)",   ds_bit = KEY_X },
+        { id = "fld_mega",     label = "Omega-Xis / Scanner (Y)",   ds_bit = KEY_Y },
+        { id = "fld_l",        label = "Pulse In / Field L (L)",    ds_bit = KEY_L },
+        { id = "fld_r",        label = "Field R (R)",               ds_bit = KEY_R },
+        { id = "fld_start",    label = "Start (Start)",             ds_bit = KEY_START },
+        { id = "fld_select",   label = "Select (Select)",           ds_bit = KEY_SELECT },
+    },
+    MENU = {
+        { id = "mnu_up",       label = "Navigate Up (Up)",          ds_bit = KEY_UP },
+        { id = "mnu_down",     label = "Navigate Down (Down)",      ds_bit = KEY_DOWN },
+        { id = "mnu_left",     label = "Navigate Left (Left)",      ds_bit = KEY_LEFT },
+        { id = "mnu_right",    label = "Navigate Right (Right)",    ds_bit = KEY_RIGHT },
+        { id = "mnu_confirm",  label = "Confirm (A)",               ds_bit = KEY_A },
+        { id = "mnu_cancel",   label = "Cancel / Back (B)",         ds_bit = KEY_B },
+        { id = "mnu_x",        label = "Menu Action / Sort (X)",    ds_bit = KEY_X },
+        { id = "mnu_y",        label = "Card Info / Detail (Y)",    ds_bit = KEY_Y },
+        { id = "mnu_l",        label = "Page Prev (L)",             ds_bit = KEY_L },
+        { id = "mnu_r",        label = "Page Next (R)",             ds_bit = KEY_R },
+        { id = "mnu_start",    label = "Start / Resume (Start)",    ds_bit = KEY_START },
+        { id = "mnu_select",   label = "Select (Select)",           ds_bit = KEY_SELECT },
+    },
+}
+
+local PRESET_ACTION_MKB = {
+    -- Battle: WASD move, M1 Buster, M2 Card, Space/M4 Shield, Tab/Q/E/M3 Custom
+    btl_buster   = { "M1", "J" },
+    btl_card     = { "M2", "K" },
+    btl_shield   = { "SPACE", "M4" },
+    btl_up       = { "W", "UP" },
+    btl_down     = { "S", "DOWN" },
+    btl_left     = { "A", "LEFT" },
+    btl_right    = { "D", "RIGHT" },
+    btl_custom_l = { "TAB", "Q" },
+    btl_custom_r = { "E", "M3" },
+    btl_special  = { "R", "M5" },
+    btl_pause    = { "P", "NONE" },
+    btl_select   = { "NONE", "NONE" },
+
+    -- Field: WASD move, LShift Dash, F/Enter Interact, Tab Menu
+    fld_up       = { "W", "UP" },
+    fld_down     = { "S", "DOWN" },
+    fld_left     = { "A", "LEFT" },
+    fld_right    = { "D", "RIGHT" },
+    fld_interact = { "F", "ENTER" },
+    fld_dash     = { "L_SHIFT", "NONE" },
+    fld_cancel   = { "X", "M2" },
+    fld_menu     = { "TAB", "C" },
+    fld_mega     = { "V", "R" },
+    fld_l        = { "Q", "NONE" },
+    fld_r        = { "E", "NONE" },
+    fld_start    = { "P", "NONE" },
+    fld_select   = { "NONE", "NONE" },
+
+    -- Menu / Custom / Dialog / Result: Enter/F Confirm, Backspace/M2 Cancel, Wheel Page Flip
+    mnu_up       = { "W", "UP" },
+    mnu_down     = { "S", "DOWN" },
+    mnu_left     = { "A", "LEFT" },
+    mnu_right    = { "D", "RIGHT" },
+    mnu_confirm  = { "ENTER", "F" },
+    mnu_cancel   = { "BACK_SPACE", "M2" },
+    mnu_x        = { "TAB", "C" },
+    mnu_y        = { "V", "R" },
+    mnu_l        = { "Q", "WHEEL_UP" },
+    mnu_r        = { "E", "WHEEL_DOWN" },
+    mnu_start    = { "SPACE", "P" },
+    mnu_select   = { "NONE", "NONE" },
+}
+
+local PRESET_CLASSIC_KB = {
+    btl_buster   = { "J", "X" },
+    btl_card     = { "K", "Z" },
+    btl_shield   = { "L", "SPACE" },
+    btl_up       = { "W", "UP" },
+    btl_down     = { "S", "DOWN" },
+    btl_left     = { "A", "LEFT" },
+    btl_right    = { "D", "RIGHT" },
+    btl_custom_l = { "Q", "TAB" },
+    btl_custom_r = { "E", "NONE" },
+    btl_special  = { "I", "R" },
+    btl_pause    = { "ENTER", "P" },
+    btl_select   = { "BACK_SPACE", "NONE" },
+
+    fld_up       = { "W", "UP" },
+    fld_down     = { "S", "DOWN" },
+    fld_left     = { "A", "LEFT" },
+    fld_right    = { "D", "RIGHT" },
+    fld_interact = { "Z", "F" },
+    fld_dash     = { "L_SHIFT", "NONE" },
+    fld_cancel   = { "X", "BACK_SPACE" },
+    fld_menu     = { "TAB", "C" },
+    fld_mega     = { "V", "R" },
+    fld_l        = { "Q", "NONE" },
+    fld_r        = { "E", "NONE" },
+    fld_start    = { "P", "NONE" },
+    fld_select   = { "NONE", "NONE" },
+
+    mnu_up       = { "W", "UP" },
+    mnu_down     = { "S", "DOWN" },
+    mnu_left     = { "A", "LEFT" },
+    mnu_right    = { "D", "RIGHT" },
+    mnu_confirm  = { "ENTER", "Z" },
+    mnu_cancel   = { "BACK_SPACE", "X" },
+    mnu_x        = { "TAB", "C" },
+    mnu_y        = { "V", "R" },
+    mnu_l        = { "Q", "NONE" },
+    mnu_r        = { "E", "NONE" },
+    mnu_start    = { "SPACE", "P" },
+    mnu_select   = { "NONE", "NONE" },
+}
+
+local function clone_keybinds(preset)
+    local out = {}
+    for k, pair in pairs(preset) do
+        out[k] = { pair[1] or "NONE", pair[2] or "NONE" }
+    end
+    return out
+end
 
 -- ============================================================================
 -- Configuration
@@ -25,36 +381,136 @@ local cfg = {
     rr3_higher_prio_on_top = true,  -- verified in SF3: higher mPrio renders on top
     offset_x = 0.0,                 -- manual calibration fine-tune (virtual 1920x1080 px)
     offset_y = 0.0,
+
+    -- Dual-Modality Pointer & Touchscreen Settings (v0.7)
+    input_modality_mode = 1,        -- 1 = Auto (Mouse + Touch Coexist), 2 = Direct Touch (Zero-Hover), 3 = Mouse Only
+    touch_slop_px = 12.0,           -- window px movement threshold to distinguish Tap vs Drag on touch
+    touch_promotion_guard_frames = 6, -- suppress Windows touch-to-mouse synthetic M1/move for N frames after touch
+    enable_field_touch_access = true, -- SF1/SF2 Field Touch Access (app.cTouchAccessManager)
+    field_access_engine = 0,        -- 0 = Main (3D Field screen), 1 = Sub screen
+    field_access_center_anchor = true, -- verified in SF1/SF2: cAccessParam PosX/PosY is center of hitbox
+    field_access_only_live = true,  -- ignore inactive/out-of-range s=0 access entries (only s=1 ENTRY / s=2 LIVE)
+    enable_rr3_subscreen_touch = true, -- SF3 Universal SubScreens, Field Popups, Fingerprint & 10-Key Numkey
+    rr3_touch_higher_z_on_top = true, -- SF3 cSubscrnPrmTouch Z-order direction
+
+    -- Granular Context-Split Keybind System (v0.6)
+    enable_custom_keybinds = true,  -- enable Battle / Field / Menu split keybinds (MKB + Mouse buttons)
+    override_game_mkb = true,       -- suppress game's built-in MKB ingame bindings to prevent conflicts (Gamepad untouched)
+    context_switch_guard = true,    -- require button release on context switch if its DS mapping changed (prevents OK->Buster misfire)
+    keybinds = clone_keybinds(PRESET_ACTION_MKB),
 }
 
--- ============================================================================
--- Constants (verified from il2cpp_dump.json & in-game calibration)
--- ============================================================================
-local NDS_W = 256.0
-local NDS_H = 192.0
-local VIRTUAL_W = 1920.0
-local VIRTUAL_H = 1080.0
-local BASE_SCREEN_W = 1440.0
-local BASE_SCREEN_H = 1080.0
+-- Active bound-key list (rebuilt whenever keybinds change so normal polling only reads bound keys)
+local active_bound_keys = {}
+local function rebuild_bound_keys()
+    local seen = {}
+    local list = {}
+    for _, actions in pairs(CONTEXT_ACTIONS) do
+        for _, act in ipairs(actions) do
+            local pair = cfg.keybinds[act.id]
+            if pair then
+                for s = 1, 2 do
+                    local kid = pair[s]
+                    if kid and kid ~= "NONE" and KEY_BY_ID[kid] and not seen[kid] then
+                        seen[kid] = true
+                        table.insert(list, kid)
+                    end
+                end
+            end
+        end
+    end
+    active_bound_keys = list
+end
 
-local KEY_A = 1
-local KEY_B = 2
-local KEY_Y = 2048
+local config_status_msg = ""
 
-local ACE_MKB_L_CLICK = 0
-local ACE_MKB_R_CLICK = 1
-local ACE_MKB_C_CLICK = 2
+local function save_config()
+    local data = {
+        config_version = 3,
+        enabled = cfg.enabled,
+        enable_custom_screen = cfg.enable_custom_screen,
+        enable_choice_dialogs = cfg.enable_choice_dialogs,
+        enable_dialog_advance = cfg.enable_dialog_advance,
+        hover_moves_cursor = cfg.hover_moves_cursor,
+        right_click_cancel = cfg.right_click_cancel,
+        middle_click_info = cfg.middle_click_info,
+        show_custom_cursor = cfg.show_custom_cursor,
+        debug_overlay = cfg.debug_overlay,
+        allow_click_with_menu = cfg.allow_click_with_menu,
+        pivot_mode = cfg.pivot_mode,
+        rr3_higher_prio_on_top = cfg.rr3_higher_prio_on_top,
+        offset_x = cfg.offset_x,
+        offset_y = cfg.offset_y,
+        input_modality_mode = cfg.input_modality_mode,
+        touch_slop_px = cfg.touch_slop_px,
+        touch_promotion_guard_frames = cfg.touch_promotion_guard_frames,
+        enable_field_touch_access = cfg.enable_field_touch_access,
+        field_access_engine = cfg.field_access_engine,
+        field_access_center_anchor = cfg.field_access_center_anchor,
+        field_access_only_live = cfg.field_access_only_live,
+        enable_rr3_subscreen_touch = cfg.enable_rr3_subscreen_touch,
+        rr3_touch_higher_z_on_top = cfg.rr3_touch_higher_z_on_top,
+        enable_custom_keybinds = cfg.enable_custom_keybinds,
+        override_game_mkb = cfg.override_game_mkb,
+        context_switch_guard = cfg.context_switch_guard,
+        keybinds = cfg.keybinds,
+    }
+    local ok = pcall(function()
+        json.dump_file(CONFIG_PATH, data)
+    end)
+    if ok then
+        config_status_msg = "Saved to reframework/data/" .. CONFIG_PATH
+    else
+        config_status_msg = "Save failed!"
+    end
+end
 
-local HID_BTN_L = 1
-local HID_BTN_R = 2
-local HID_BTN_M = 4
+local function load_config()
+    local ok, data = pcall(function()
+        return json.load_file(CONFIG_PATH)
+    end)
+    if not ok or type(data) ~= "table" then
+        rebuild_bound_keys()
+        return
+    end
+    local scalar_keys = {
+        "enabled", "enable_custom_screen", "enable_choice_dialogs", "enable_dialog_advance",
+        "hover_moves_cursor", "right_click_cancel", "middle_click_info", "show_custom_cursor",
+        "debug_overlay", "allow_click_with_menu", "pivot_mode", "rr3_higher_prio_on_top",
+        "offset_x", "offset_y", "input_modality_mode", "touch_slop_px",
+        "touch_promotion_guard_frames", "enable_field_touch_access", "field_access_engine",
+        "field_access_center_anchor", "field_access_only_live", "enable_rr3_subscreen_touch", "rr3_touch_higher_z_on_top",
+        "enable_custom_keybinds", "override_game_mkb", "context_switch_guard",
+    }
+    local loaded_ver = type(data.config_version) == "number" and data.config_version or 1
+    for _, k in ipairs(scalar_keys) do
+        if data[k] ~= nil and type(data[k]) == type(cfg[k]) then
+            if k == "field_access_center_anchor" and loaded_ver < 3 then
+                -- Migrate v2 default (false) to verified center anchor (true)
+                cfg[k] = true
+            else
+                cfg[k] = data[k]
+            end
+        end
+    end
+    if type(data.keybinds) == "table" then
+        for act_id, pair in pairs(cfg.keybinds) do
+            local saved = data.keybinds[act_id]
+            if type(saved) == "table" then
+                if type(saved[1]) == "string" and KEY_BY_ID[saved[1]] then
+                    pair[1] = saved[1]
+                end
+                if type(saved[2]) == "string" and KEY_BY_ID[saved[2]] then
+                    pair[2] = saved[2]
+                end
+            end
+        end
+    end
+    rebuild_bound_keys()
+    config_status_msg = "Loaded reframework/data/" .. CONFIG_PATH
+end
 
-local RR12_RNO1_SELECT = 3          -- CUSTOM_RNO_1_SELECT
-local RR3_RNO0_CARD_SELECT = 2      -- BTL_CSTM_RNO_0_CARD_SELECT
-local RR3_RNO1_CS_SELECT = 1        -- BTL_CSTM_RNO_1_CS_SELECT
-
-local RR3_ITEM_OK = 8
-local RR3_ITEM_METEOR = 9
+load_config()
 
 -- app.MessageData.Command values for choices
 local CMD_SELECT_SET = {
@@ -82,20 +538,28 @@ local CMD_SELECT_SET = {
 -- ============================================================================
 -- Cached Type Definitions & Methods
 -- ============================================================================
-local td_ga        = sdk.find_type_definition("app.GA")
-local td_ace_ga    = sdk.find_type_definition("ace.AceGA")
-local td_mouse     = sdk.find_type_definition("via.hid.Mouse")
-local td_scene_mgr = sdk.find_type_definition("via.SceneManager")
-local td_point     = sdk.find_type_definition("via.Point")
+local td_ga          = sdk.find_type_definition("app.GA")
+local td_ace_ga      = sdk.find_type_definition("ace.AceGA")
+local td_mouse       = sdk.find_type_definition("via.hid.Mouse")
+local td_keyboard    = sdk.find_type_definition("via.hid.Keyboard")
+local td_scene_mgr   = sdk.find_type_definition("via.SceneManager")
+local td_point       = sdk.find_type_definition("via.Point")
+local td_mkb_ingame  = sdk.find_type_definition("app.cMkbIngameInput")
+local td_rr3_prm_touch = sdk.find_type_definition("app.rr3.cSubscrnPrmTouch")
 
 local fn_get_ingame_mgr = td_ga and td_ga:get_method("get_IngameManager")
+local fn_get_rr12_gsys  = td_ga and td_ga:get_method("get_RR12GSYS")
 local fn_get_rr3_gsys   = td_ga and td_ga:get_method("get_RR3GSYS")
 local fn_get_rr_text    = td_ga and td_ga:get_method("get_RRTextManager")
+local fn_get_input      = td_ga and td_ga:get_method("get_Input")
 local fn_get_ace_mkb    = td_ace_ga and td_ace_ga:get_method("get_MouseKeyboard")
+local fn_get_ace_touch  = td_ace_ga and td_ace_ga:get_method("get_TouchInput")
 
 local fn_mouse_device   = td_mouse and td_mouse:get_method("get_Device")
 local fn_mouse_merged   = td_mouse and td_mouse:get_method("get_MergedDevice")
 local fn_mouse_view_pos = td_mouse and td_mouse:get_method("get_ViewCursorPosition")
+local fn_kb_device      = td_keyboard and td_keyboard:get_method("get_Device")
+local fn_kb_merged      = td_keyboard and td_keyboard:get_method("get_MergedDevice")
 local fn_main_view      = td_scene_mgr and td_scene_mgr:get_method("get_MainView")
 
 -- ============================================================================
@@ -129,10 +593,13 @@ local state = {
     curr_down_r = false,
     curr_down_m = false,
 
-    -- Latched clicks (consumed inside game logic hooks)
+    -- Latched clicks (consumed inside game logic hooks; auto-expire after 1 frame to prevent ghost clicks!)
     pending_lclick = false,
     pending_rclick = false,
     pending_mclick = false,
+    pending_lclick_frame = -100,
+    pending_rclick_frame = -100,
+    pending_mclick_frame = -100,
 
     -- Dual screen rects in window pixels (0 = Main/Top 2DA, 1 = Sub/Bottom 2DB)
     main_rect = nil,
@@ -144,6 +611,14 @@ local state = {
     -- Debug / hitbox snapshots & diagnostics
     custom_hitboxes = {},       -- NDS coords on SubScreen
     choice_hitboxes = {},       -- Window px coords (can be on Main or Sub screen)
+    field_access_hitboxes = {}, -- Window px coords for SF1/SF2 cTouchAccessManager
+    rr3_touch_hitboxes = {},    -- Window px coords for SF3 cSubscrnPrmTouch / PopFinger / PopNumkey
+    rr3_touch_hit = nil,        -- Top Z-order cSubscrnPrmTouch hit this frame
+    rr3_subscrn_active = false,
+    last_rr3_sub_frame = -100,
+    last_field_access_frame = -100,
+    last_rr3_finger_frame = -100,
+    last_rr3_numkey_frame = -100,
     choice_engine = 1,          -- 0 = Main, 1 = Sub
     hovered_id = nil,
     hovered_choice_label = nil,
@@ -160,6 +635,108 @@ local state = {
     last_ace_src = "none",
     last_choice_debug = "",
     last_msg_debug = "",
+}
+
+-- Unified Dual-Modality Pointer State (Buxton 3-State: Mouse State 1<->2 vs Touch State 0<->2)
+local pointer = {
+    type = "mouse",             -- "mouse" | "touch"
+    x = 0.0,
+    y = 0.0,
+    prev_x = 0.0,
+    prev_y = 0.0,
+    down = false,
+    prev_down = false,
+    trig = false,
+    rel = false,
+    moved = false,
+    down_x = 0.0,
+    down_y = 0.0,
+    drag_dx = 0.0,
+    drag_dy = 0.0,
+    is_dragging = false,
+    hold_frames = 0,
+    last_touch_frame = -100,
+    last_mouse_frame = -100,
+    native_touch_seen = false,
+    native_touch_src = "none",
+    promoted_suppressed = 0,
+}
+
+-- Native Touch Event Latch (populated by ace.cTouchInputInfo.onTouchEvent hook + polling)
+local native_touch = {
+    down = false,
+    prev_down = false,
+    trig_latch = false,
+    rel_latch = false,
+    x = 0.0,
+    y = 0.0,
+    has_pos = false,
+    last_event_frame = -100,
+}
+
+-- SF1/SF2 Field Touch Access Trigger (app.cTouchAccessManager)
+local field_access_trig = {
+    active = false,
+    matched_once = false,
+    matched_frame = -100,
+    id = 0,
+    touch_id = 0,
+    access_type = 0,
+    armed_frame = -100,
+    trigger_bit = KEY_A,        -- verified in SF1/SF2: DS KEY_A triggers cTouchAccessManager.IsTouchCheck sweep
+    calls = 0,
+    matches = 0,
+    orig_true = 0,
+    last_click = "none",
+    last_call = "none",
+    last_orig_true = "none",
+}
+
+-- SF3 Numkey & Fingerprint Popup Hitboxes Snapshot
+local rr3_numkey_state = {
+    boxes = {},
+    hit = nil,
+    finger_box = nil,
+}
+
+-- Gameplay Context Tracker (for granular Battle / Field / Menu keybind routing)
+local ctx = {
+    current = "MENU",           -- "BATTLE" | "FIELD" | "MENU"
+    prev = "MENU",
+    source = "fallback",        -- diagnostic tag explaining why this context was chosen
+    battle_game = "None",
+    last_battle_frame = -100,
+    last_battle_pause_frame = -100,
+    last_custom_any_frame = -100,
+    last_result_frame = -100,
+    last_field_frame = -100,
+    last_submenu_frame = -100,
+    last_custom_mask = 0,
+    last_pad_orig = 0,
+    mkb_suppressed_count = 0,
+    cached_mkb_ingame_addr = 0,
+}
+
+-- Unified Keybind Input State (Keyboard + Mouse buttons + Wheel pulses + Anti-misfire lock)
+local kb_state = {
+    down = {},                  -- [key_id] = bool (currently held or triggered this frame)
+    prev_down = {},             -- [key_id] = bool (previous frame, used for rebind rising-edge)
+    wheel_until = {             -- frame deadline for 2-frame wheel pulses
+        WHEEL_UP = -1,
+        WHEEL_DOWN = -1,
+    },
+    locked = {},                -- [key_id] = true while waiting for release after context switch
+    last_wheel_delta = 0.0,
+}
+
+-- Interactive Click-to-Rebind State Machine
+local rebind = {
+    active = false,
+    stage = "IDLE",             -- "IDLE" | "WAIT_RELEASE" | "LISTENING"
+    action_id = nil,
+    action_label = "",
+    slot = 1,                   -- 1 = Primary, 2 = Secondary
+    start_frame = 0,
 }
 
 -- Scoped pad injection (for Custom Screen hook)
@@ -203,6 +780,35 @@ local function safe_set_field(obj, field_name, val)
         obj:set_field(field_name, val)
     end)
     return ok
+end
+
+local function write_ref_u32(ptr_arg, val)
+    if not ptr_arg then return false end
+    local ok = pcall(function()
+        local vt = sdk.to_valuetype(ptr_arg, "System.UInt32")
+        if vt then
+            vt:set_field("m_value", val)
+        end
+    end)
+    return ok
+end
+
+local function should_hover_move_cursor()
+    return cfg.hover_moves_cursor and (pointer.type == "mouse") and pointer.moved
+end
+
+local function nds_rect_to_window(engine_id, nx, ny, nw, nh)
+    local r = (engine_id == 0) and state.main_rect or state.sub_rect
+    if not r or r.w <= 1 or r.h <= 1 then return nil end
+    local wx = r.x + (nx / NDS_W) * r.w
+    local wy = r.y + (ny / NDS_H) * r.h
+    local ww = (nw / NDS_W) * r.w
+    local wh = (nh / NDS_H) * r.h
+    return wx, wy, ww, wh
+end
+
+local function point_in_rect(px, py, x, y, w, h)
+    return px >= x and px <= (x + w) and py >= y and py <= (y + h)
 end
 
 local function read_vec(v)
@@ -339,18 +945,75 @@ local function get_screen_mouse_coords(engine_id)
 end
 
 -- ============================================================================
--- Multi-Source Mouse Button Polling
+-- Multi-Source Mouse & Keyboard Polling + Context-Split Keybind Engine (v0.6)
 -- ============================================================================
-local function read_mouse_buttons()
+local function format_ds_mask(mask)
+    if not mask or mask == 0 then return "none" end
+    local parts = {}
+    if (mask & KEY_A) ~= 0 then table.insert(parts, "A") end
+    if (mask & KEY_B) ~= 0 then table.insert(parts, "B") end
+    if (mask & KEY_X) ~= 0 then table.insert(parts, "X") end
+    if (mask & KEY_Y) ~= 0 then table.insert(parts, "Y") end
+    if (mask & KEY_L) ~= 0 then table.insert(parts, "L") end
+    if (mask & KEY_R) ~= 0 then table.insert(parts, "R") end
+    if (mask & KEY_UP) ~= 0 then table.insert(parts, "UP") end
+    if (mask & KEY_DOWN) ~= 0 then table.insert(parts, "DOWN") end
+    if (mask & KEY_LEFT) ~= 0 then table.insert(parts, "LEFT") end
+    if (mask & KEY_RIGHT) ~= 0 then table.insert(parts, "RIGHT") end
+    if (mask & KEY_START) ~= 0 then table.insert(parts, "START") end
+    if (mask & KEY_SELECT) ~= 0 then table.insert(parts, "SELECT") end
+    return table.concat(parts, "+")
+end
+
+local function is_key_active(key_id)
+    local kd = KEY_BY_ID[key_id]
+    if not kd or kd.id == "NONE" then return false end
+    if kd.is_wheel then
+        return kb_state.down[key_id] == true or (kb_state.wheel_until[key_id] or -1) >= state.frame_count
+    end
+    return kb_state.down[key_id] == true
+end
+
+local function get_key_ds_bits_in_context(key_id, ctx_name)
+    local actions = CONTEXT_ACTIONS[ctx_name]
+    if not actions then return 0 end
+    local bits = 0
+    for _, act in ipairs(actions) do
+        local pair = cfg.keybinds[act.id]
+        if pair and (pair[1] == key_id or pair[2] == key_id) then
+            bits = bits | act.ds_bit
+        end
+    end
+    return bits
+end
+
+local function refresh_cached_mkb_ingame_addr()
+    if not fn_get_input then return end
+    local ok_i, input_mgr = pcall(function() return fn_get_input:call(nil) end)
+    if not ok_i or not input_mgr then return end
+    local mkb_in = safe_call(input_mgr, "get_MkbIngameInput")
+    if mkb_in then
+        local ok_a, addr = pcall(function() return mkb_in:get_address() end)
+        if ok_a and type(addr) == "number" and addr ~= 0 then
+            ctx.cached_mkb_ingame_addr = addr
+        end
+    end
+end
+
+local function poll_unified_mkb_and_mouse()
     local down_l, down_r, down_m = false, false, false
     local trig_l, trig_r, trig_m = false, false, false
     local hid_mask = 0
+    local hid_down_mask = 0
+    local wheel_delta = 0.0
     local src = "none"
 
+    -- Acquire ace.cMouseKeyboardInfo once
+    local mkb = nil
     if fn_get_ace_mkb then
         local ok_m, mkb_mgr = pcall(function() return fn_get_ace_mkb:call(nil) end)
         if ok_m and mkb_mgr then
-            local mkb = safe_call(mkb_mgr, "get_MainMouseKeyboard")
+            mkb = safe_call(mkb_mgr, "get_MainMouseKeyboard")
             if mkb then
                 src = "ace"
                 if safe_call(mkb, "isOn", ACE_MKB_L_CLICK) then down_l = true end
@@ -359,11 +1022,16 @@ local function read_mouse_buttons()
                 if safe_call(mkb, "isTrigger", ACE_MKB_L_CLICK) then trig_l = true end
                 if safe_call(mkb, "isTrigger", ACE_MKB_R_CLICK) then trig_r = true end
                 if safe_call(mkb, "isTrigger", ACE_MKB_C_CLICK) then trig_m = true end
+                local wd = safe_call(mkb, "get_MouseWheelDelta")
+                if type(wd) == "number" then
+                    wheel_delta = wd
+                end
             end
         end
     end
 
-    local function poll_hid_dev(fn)
+    -- Acquire via.hid.MouseDevice button bitmasks (covers M1..M5 + Wheel Up/Down)
+    local function poll_hid_mouse(fn)
         if not fn then return end
         local ok_d, dev = pcall(function() return fn:call(nil) end)
         if not ok_d or not dev then return end
@@ -378,17 +1046,143 @@ local function read_mouse_buttons()
 
         local bdown = safe_call(dev, "get_ButtonDown")
         if type(bdown) == "number" then
+            hid_down_mask = hid_down_mask | bdown
             if (bdown & HID_BTN_L) ~= 0 then trig_l = true end
             if (bdown & HID_BTN_R) ~= 0 then trig_r = true end
             if (bdown & HID_BTN_M) ~= 0 then trig_m = true end
         end
     end
 
-    poll_hid_dev(fn_mouse_merged)
-    poll_hid_dev(fn_mouse_device)
+    poll_hid_mouse(fn_mouse_merged)
+    poll_hid_mouse(fn_mouse_device)
+
+    -- Acquire via.hid.KeyboardDevice fallback once
+    local kb_dev = nil
+    if fn_kb_merged then
+        local ok_k, d = pcall(function() return fn_kb_merged:call(nil) end)
+        if ok_k and d then kb_dev = d end
+    end
+    if not kb_dev and fn_kb_device then
+        local ok_k, d = pcall(function() return fn_kb_device:call(nil) end)
+        if ok_k and d then kb_dev = d end
+    end
 
     state.last_hid_mask = hid_mask
     state.last_ace_src = src
+    kb_state.last_wheel_delta = wheel_delta
+
+    -- Poll either ALL keys (during interactive rebind) or ONLY active bound keys (normal gameplay)
+    local keys_to_poll = rebind.active and SCAN_KEY_IDS or active_bound_keys
+    local new_down = {}
+
+    for _, kid in ipairs(keys_to_poll) do
+        local kd = KEY_BY_ID[kid]
+        if kd and kd.id ~= "NONE" then
+            local pressed = false
+            if kd.is_mouse then
+                if kd.id == "M1" then
+                    pressed = down_l or trig_l
+                elseif kd.id == "M2" then
+                    pressed = down_r or trig_r
+                elseif kd.id == "M3" then
+                    pressed = down_m or trig_m
+                elseif kd.id == "WHEEL_UP" then
+                    pressed = (wheel_delta > 0.01)
+                        or ((hid_mask & HID_BTN_WUP) ~= 0)
+                        or ((hid_down_mask & HID_BTN_WUP) ~= 0)
+                        or (mkb and (safe_call(mkb, "isOn", ACE_MKB_WHEEL_UP) or safe_call(mkb, "isTrigger", ACE_MKB_WHEEL_UP)) or false)
+                    if pressed then
+                        kb_state.wheel_until.WHEEL_UP = state.frame_count + 2
+                    end
+                elseif kd.id == "WHEEL_DOWN" then
+                    pressed = (wheel_delta < -0.01)
+                        or ((hid_mask & HID_BTN_WDN) ~= 0)
+                        or ((hid_down_mask & HID_BTN_WDN) ~= 0)
+                        or (mkb and (safe_call(mkb, "isOn", ACE_MKB_WHEEL_DOWN) or safe_call(mkb, "isTrigger", ACE_MKB_WHEEL_DOWN)) or false)
+                    if pressed then
+                        kb_state.wheel_until.WHEEL_DOWN = state.frame_count + 2
+                    end
+                else
+                    -- Side buttons M4 / M5
+                    if kd.mouse_bit and (((hid_mask & kd.mouse_bit) ~= 0) or ((hid_down_mask & kd.mouse_bit) ~= 0)) then
+                        pressed = true
+                    end
+                    if not pressed and mkb and kd.ace and kd.ace >= 0 then
+                        if safe_call(mkb, "isOn", kd.ace) or safe_call(mkb, "isTrigger", kd.ace) then
+                            pressed = true
+                        end
+                    end
+                end
+            else
+                -- Keyboard key: check ace.cMouseKeyboardInfo + via.hid.KeyboardDevice fallback
+                if mkb and kd.ace and kd.ace >= 0 then
+                    if safe_call(mkb, "isOn", kd.ace) or safe_call(mkb, "isTrigger", kd.ace) then
+                        pressed = true
+                    end
+                end
+                if not pressed and kb_dev and kd.vk then
+                    if safe_call(kb_dev, "isDown", kd.vk) or safe_call(kb_dev, "isTrigger", kd.vk) then
+                        pressed = true
+                    end
+                end
+            end
+            new_down[kid] = pressed
+        end
+    end
+
+    -- Save previous frame down state (for rebind rising edge) and update live state
+    local prev_down = kb_state.down
+    kb_state.prev_down = prev_down
+    kb_state.down = new_down
+
+    -- Release any anti-misfire locks once their physical key/button has been released
+    for kid, _ in pairs(kb_state.locked) do
+        if not is_key_active(kid) then
+            kb_state.locked[kid] = nil
+        end
+    end
+
+    -- Interactive Click-to-Rebind State Machine
+    if rebind.active then
+        if rebind.stage == "WAIT_RELEASE" then
+            -- Wait until initial M1 click (and any held button) is released, plus 2 frames minimum
+            local any_held = down_l or down_r or down_m
+            if not any_held and (state.frame_count >= rebind.start_frame + 2) then
+                rebind.stage = "LISTENING"
+            end
+        elseif rebind.stage == "LISTENING" then
+            local captured = nil
+            for _, kid in ipairs(SCAN_KEY_IDS) do
+                if new_down[kid] and not prev_down[kid] then
+                    captured = kid
+                    break
+                end
+            end
+            if captured then
+                if captured == "ESCAPE" then
+                    -- Cancel rebind without changing binding
+                    rebind.active = false
+                    rebind.stage = "IDLE"
+                elseif captured == "DELETE" then
+                    if cfg.keybinds[rebind.action_id] then
+                        cfg.keybinds[rebind.action_id][rebind.slot] = "NONE"
+                        rebuild_bound_keys()
+                        save_config()
+                    end
+                    rebind.active = false
+                    rebind.stage = "IDLE"
+                else
+                    if cfg.keybinds[rebind.action_id] then
+                        cfg.keybinds[rebind.action_id][rebind.slot] = captured
+                        rebuild_bound_keys()
+                        save_config()
+                    end
+                    rebind.active = false
+                    rebind.stage = "IDLE"
+                end
+            end
+        end
+    end
 
     local edge_l = down_l and (not state.prev_down_l)
     local edge_r = down_r and (not state.prev_down_r)
@@ -405,10 +1199,343 @@ local function read_mouse_buttons()
 end
 
 -- ============================================================================
+-- Context Resolver: "BATTLE" | "FIELD" | "MENU" (SF1 / SF2 / SF3)
+-- ============================================================================
+local function is_text_window_active()
+    if not fn_get_rr_text then return false end
+    local ok_t, tmgr = pcall(function() return fn_get_rr_text:call(nil) end)
+    if not ok_t or not tmgr then return false end
+    if safe_call(tmgr, "IsWindowDisp", 0) == true then return true end
+    if safe_call(tmgr, "IsWindowDisp", 1) == true then return true end
+    return false
+end
+
+local function is_ingame_battle3d_screen()
+    if not fn_get_ingame_mgr then return true end
+    local ok_m, mgr = pcall(function() return fn_get_ingame_mgr:call(nil) end)
+    if not ok_m or not mgr then return true end
+    local st = safe_call(mgr, "getScreenType")
+    if st == nil then return true end
+    return st == 0 -- app.IngameScreenType.BATTLE3D
+end
+
+local function check_rr12_battle_obj(btl, gname)
+    if not btl then return nil, nil end
+    if safe_field(btl, "BattleRunFlag") ~= true then return nil, nil end
+    local b_rno = safe_field(btl, "mRno")
+    if b_rno ~= RR12_BATTLE_RNO_MOVE then return nil, nil end
+    local sub_arr = safe_field(btl, "mSubRno")
+    local sub0 = sub_arr and safe_call(sub_arr, "get_Item", 0) or nil
+    if sub0 == RR12_BATTLE_RNO_MOVE_CUSTOM then
+        return "MENU", gname .. "_live_custom"
+    elseif sub0 == RR12_BATTLE_RNO_MOVE_BATTLING then
+        ctx.battle_game = gname
+        return "BATTLE", gname .. "_live_battle"
+    else
+        return "MENU", gname .. "_battle_other"
+    end
+end
+
+local function resolve_input_context()
+    local fc = state.frame_count
+
+    -- Priority 1: Any modal overlay / dialog / custom screen / pause / result -> MENU
+    if state.in_custom_select then
+        return "MENU", "custom_select"
+    end
+    if state.in_choice_dialog then
+        return "MENU", "choice_dialog"
+    end
+    if state.in_dialog_wait then
+        return "MENU", "dialog_wait"
+    end
+    if fc - ctx.last_battle_pause_frame <= 2 then
+        return "MENU", "battle_pause"
+    end
+    if fc - ctx.last_custom_any_frame <= 2 then
+        return "MENU", "custom_any"
+    end
+    if fc - ctx.last_result_frame <= 2 then
+        return "MENU", "battle_result"
+    end
+    if fc - ctx.last_submenu_frame <= 2 then
+        return "MENU", "sub_menu"
+    end
+    if is_text_window_active() then
+        return "MENU", "text_window"
+    end
+
+    -- Priority 2: Live RR3 PhaseBattle & SubControl Menu check
+    if fn_get_rr3_gsys then
+        local ok_g, gsys = pcall(function() return fn_get_rr3_gsys:call(nil) end)
+        if ok_g and gsys and safe_call(gsys, "get_SystemReady") == true then
+            local pb = safe_call(gsys, "get_PhaseBattle")
+            if pb and is_ingame_battle3d_screen() then
+                if safe_call(pb, "checkMoveCustom") == true then
+                    return "MENU", "rr3_live_custom"
+                end
+                if safe_call(pb, "checkMoveBattle") == true then
+                    ctx.battle_game = "RR3"
+                    return "BATTLE", "rr3_live_battle"
+                end
+            end
+            local sub_ctrl = safe_call(gsys, "get_SubControl")
+            if sub_ctrl then
+                local mem = safe_field(sub_ctrl, "mMember")
+                local is_menu = mem and safe_field(mem, "mIsMenuNow") or 0
+                if is_menu ~= 0 then
+                    return "MENU", "rr3_sub_menu"
+                end
+            end
+        end
+    end
+
+    -- Priority 3: Live RR1 / RR2 cGame + cBattle check (checks both RR2 and RR1 independently)
+    local rr12_live_field = false
+    if fn_get_rr12_gsys then
+        local ok_g, gsys = pcall(function() return fn_get_rr12_gsys:call(nil) end)
+        if ok_g and gsys and safe_call(gsys, "get_SystemReady") == true then
+            local game = safe_field(gsys, "S_cGame")
+            local rno0 = game and safe_field(game, "mRno0") or nil
+            if rno0 == RR12_GAMEMAIN_BATTLE or rno0 == RR12_GAMEMAIN_NETWORK_BATTLE then
+                local c2, s2 = check_rr12_battle_obj(safe_field(gsys, "Ex_Battle_RR2"), "RR2")
+                if c2 then return c2, s2 end
+                local bw = safe_field(gsys, "Ex_BATTLE_WORK")
+                local c1, s1 = check_rr12_battle_obj(bw and safe_field(bw, "Battle") or nil, "RR1")
+                if c1 then return c1, s1 end
+            elseif rno0 == RR12_GAMEMAIN_GAME then
+                rr12_live_field = true
+            end
+        end
+    end
+
+    -- Priority 4: Hook-stamped Active Battle fallback
+    if fc - ctx.last_battle_frame <= 2 then
+        return "BATTLE", "battle_hook"
+    end
+
+    -- Priority 5: Field Exploration (RR1 / RR2 / RR3)
+    if fc - ctx.last_field_frame <= 2 then
+        return "FIELD", "field_hook"
+    end
+    if rr12_live_field then
+        return "FIELD", "rr12_live_field"
+    end
+
+    -- Fallback: Title / SubScreen / Folder / Shop / Menus
+    return "MENU", "fallback"
+end
+
+local function update_context_state()
+    local new_ctx, src = resolve_input_context()
+    ctx.source = src
+
+    if new_ctx ~= ctx.current then
+        local old_ctx = ctx.current
+        ctx.prev = old_ctx
+        ctx.current = new_ctx
+
+        -- Anti-misfire guard: latch any held key whose DS mapping changed across contexts
+        if cfg.context_switch_guard then
+            for _, kid in ipairs(active_bound_keys) do
+                if is_key_active(kid) then
+                    local kd = KEY_BY_ID[kid]
+                    local old_bits = get_key_ds_bits_in_context(kid, old_ctx)
+                    local new_bits = get_key_ds_bits_in_context(kid, new_ctx)
+                    if old_bits ~= new_bits and (old_bits ~= 0 or (kd and kd.is_mouse) or old_ctx == "BATTLE" or new_ctx == "BATTLE") then
+                        kb_state.locked[kid] = true
+                    end
+                end
+            end
+        end
+
+        -- Discard any stale click latched during BATTLE when entering MENU/Custom
+        if old_ctx == "BATTLE" and new_ctx == "MENU" then
+            state.pending_lclick = false
+            state.pending_rclick = false
+            state.pending_mclick = false
+        end
+    end
+end
+
+local function compute_custom_pad_mask()
+    if not cfg.enabled or not cfg.enable_custom_keybinds then
+        ctx.last_custom_mask = 0
+        return 0
+    end
+    if reframework:is_drawing_ui() or rebind.active then
+        ctx.last_custom_mask = 0
+        return 0
+    end
+
+    -- Refresh live context so mid-frame transitions (e.g. Custom -> Battle) take effect immediately
+    update_context_state()
+    local cur_ctx = ctx.current
+    local actions = CONTEXT_ACTIONS[cur_ctx]
+    if not actions then
+        ctx.last_custom_mask = 0
+        return 0
+    end
+
+    -- Determine which mouse buttons are currently claimed by Stylus/Touch UI so they never double-fire
+    local touch_guard_active = (pointer.type == "touch")
+        or ((state.frame_count - pointer.last_touch_frame) <= cfg.touch_promotion_guard_frames)
+    local finger_active = (state.frame_count - state.last_rr3_finger_frame) <= 2
+    local numkey_active = (state.frame_count - state.last_rr3_numkey_frame) <= 2
+    local field_access_hit = false
+    if cfg.enable_field_touch_access and (state.frame_count - state.last_field_access_frame) <= 2 then
+        for _, b in ipairs(state.field_access_hitboxes) do
+            if b.hit then
+                field_access_hit = true
+                break
+            end
+        end
+    end
+
+    local stylus_owns_m1 = touch_guard_active
+    local stylus_owns_m2 = false
+    local stylus_owns_m3 = false
+    if cur_ctx == "MENU" then
+        if state.in_custom_select and cfg.enable_custom_screen then
+            stylus_owns_m1 = true
+            stylus_owns_m2 = cfg.right_click_cancel
+            stylus_owns_m3 = cfg.middle_click_info
+        elseif state.in_choice_dialog and cfg.enable_choice_dialogs then
+            stylus_owns_m1 = true
+            stylus_owns_m2 = cfg.right_click_cancel
+        elseif state.in_dialog_wait and cfg.enable_dialog_advance then
+            stylus_owns_m1 = true
+        elseif cfg.enable_rr3_subscreen_touch and (state.rr3_touch_hit ~= nil or finger_active or numkey_active) then
+            stylus_owns_m1 = true
+        end
+    elseif cur_ctx == "FIELD" then
+        if field_access_hit or (cfg.enable_rr3_subscreen_touch and (state.rr3_touch_hit ~= nil or finger_active or numkey_active)) then
+            stylus_owns_m1 = true
+        end
+    end
+
+    local mask = 0
+    for _, act in ipairs(actions) do
+        local pair = cfg.keybinds[act.id]
+        if pair then
+            for s = 1, 2 do
+                local kid = pair[s]
+                if kid and kid ~= "NONE" and not kb_state.locked[kid] then
+                    local skip = (kid == "M1" and stylus_owns_m1)
+                        or (kid == "M2" and stylus_owns_m2)
+                        or (kid == "M3" and stylus_owns_m3)
+                    if not skip and is_key_active(kid) then
+                        mask = mask | act.ds_bit
+                        break
+                    end
+                end
+            end
+        end
+    end
+
+    ctx.last_custom_mask = mask
+    return mask
+end
+
+-- ============================================================================
+-- Native Touchscreen Polling & Dual-Modality Pointer Arbitration (v0.7)
+-- ============================================================================
+local function convert_touch_point_to_window(pt)
+    if not pt then return nil, nil end
+    local ok, tx, ty = pcall(function() return pt.x, pt.y end)
+    if not ok or type(tx) ~= "number" or type(ty) ~= "number" then
+        return nil, nil
+    end
+    -- RE Engine TouchScreen positions may be normalized [0..1] or already in window pixels
+    if tx >= 0.0 and tx <= 1.01 and ty >= 0.0 and ty <= 1.01 and (tx > 0.0 or ty > 0.0) then
+        return tx * state.win_w, ty * state.win_h
+    end
+    return tx, ty
+end
+
+local function poll_native_touch()
+    if cfg.input_modality_mode == 3 then
+        native_touch.trig_latch = false
+        native_touch.rel_latch = false
+        return false, false, false, 0.0, 0.0, false
+    end
+
+    local t_down = native_touch.down
+    local t_trig = native_touch.trig_latch
+    local t_rel  = native_touch.rel_latch
+    local tx, ty = native_touch.x, native_touch.y
+    local has_pos = native_touch.has_pos
+    local src = native_touch.last_event_frame == state.frame_count and "event" or "none"
+
+    if fn_get_ace_touch then
+        local ok_t, tmgr = pcall(function() return fn_get_ace_touch:call(nil) end)
+        if ok_t and tmgr then
+            local tinfo = safe_call(tmgr, "get_MainTouchInput")
+            if tinfo then
+                local on0   = safe_call(tinfo, "isOn", 0) == true
+                local trig0 = safe_call(tinfo, "isTrigger", 0) == true
+                local rel0  = safe_call(tinfo, "isRelease", 0) == true
+
+                local primary = safe_field(tinfo, "_PrimaryTouchInfo")
+                if primary then
+                    if safe_call(primary, "get_On") == true then on0 = true end
+                    if safe_call(primary, "get_Trigger") == true then trig0 = true end
+                    if safe_call(primary, "get_Release") == true then rel0 = true end
+                end
+
+                if on0 or trig0 or rel0 then
+                    src = (src == "event") and "ace+event" or "ace"
+                    t_down = t_down or on0
+                    t_trig = t_trig or trig0
+                    t_rel  = t_rel  or rel0
+
+                    local px, py = convert_touch_point_to_window(
+                        (primary and safe_call(primary, "get_TouchPos"))
+                        or safe_call(tinfo, "get_TouchPos")
+                        or (primary and safe_call(primary, "get_RawTouchPos"))
+                        or safe_call(tinfo, "get_RawTouchPos")
+                    )
+                    if px and py then
+                        tx, ty = px, py
+                        has_pos = true
+                    end
+                end
+            end
+        end
+    end
+
+    -- Clear single-frame event latches after consuming them
+    native_touch.trig_latch = false
+    native_touch.rel_latch = false
+
+    -- Guard against stuck event state if no update/event arrived for > 6 frames and polling says up
+    if (not t_trig) and (state.frame_count - native_touch.last_event_frame > 6) and src == "none" then
+        native_touch.down = false
+        t_down = false
+    end
+
+    local edge_trig = t_down and (not native_touch.prev_down)
+    local edge_rel  = (not t_down) and native_touch.prev_down
+    native_touch.prev_down = t_down
+
+    if t_down or t_trig or t_rel or edge_trig or edge_rel then
+        pointer.native_touch_seen = true
+        pointer.native_touch_src = src
+    end
+
+    return t_down, (t_trig or edge_trig), (t_rel or edge_rel), tx, ty, has_pos
+end
+
+-- ============================================================================
 -- Per-Frame Update
 -- ============================================================================
 local function poll_mouse_and_screen()
     state.frame_count = state.frame_count + 1
+
+    -- Keep cached cMkbIngameInput address up to date for fast suppression
+    if ctx.cached_mkb_ingame_addr == 0 or (state.frame_count % 60 == 0) then
+        refresh_cached_mkb_ingame_addr()
+    end
 
     -- Expire 1-frame DS button pulse AFTER at least one game tick has consumed it (or 2 frames max)
     if ds_pulse.mask ~= 0 then
@@ -431,11 +1558,37 @@ local function poll_mouse_and_screen()
     if state.frame_count - state.last_dialog_frame > 3 then
         state.in_dialog_wait = false
     end
+    if state.frame_count - state.last_field_access_frame > 3 then
+        state.field_access_hitboxes = {}
+    end
+    if state.frame_count - state.last_rr3_sub_frame > 3 then
+        state.rr3_subscrn_active = false
+        state.rr3_touch_hitboxes = {}
+        state.rr3_touch_hit = nil
+    end
+    if state.frame_count - state.last_rr3_numkey_frame > 3 then
+        rr3_numkey_state.boxes = {}
+        rr3_numkey_state.hit = nil
+    end
+    if state.frame_count - state.last_rr3_finger_frame > 3 then
+        rr3_numkey_state.finger_box = nil
+    end
+    if field_access_trig.active then
+        if (field_access_trig.matched_once and state.frame_count > field_access_trig.matched_frame)
+            or (state.frame_count - field_access_trig.armed_frame > 4) then
+            field_access_trig.active = false
+            field_access_trig.matched_once = false
+        end
+    end
 
     if state.in_choice_dialog then
         state.active_mode = "Choice"
     elseif state.in_custom_select then
         state.active_mode = "Custom"
+    elseif state.rr3_subscrn_active or (state.frame_count - state.last_rr3_finger_frame <= 2) or (state.frame_count - state.last_rr3_numkey_frame <= 2) then
+        state.active_mode = "RR3Sub"
+    elseif #state.field_access_hitboxes > 0 then
+        state.active_mode = "FieldAccess"
     elseif state.in_dialog_wait then
         state.active_mode = "Dialog"
     else
@@ -456,27 +1609,113 @@ local function poll_mouse_and_screen()
         end
     end
 
-    -- Cursor position
-    local mx, my = nil, nil
+    -- Physical mouse cursor position
+    local raw_mx, raw_my = nil, nil
     if fn_mouse_view_pos then
         local ok_p, pt = pcall(function() return fn_mouse_view_pos:call(nil) end)
         if ok_p and pt then
-            mx, my = pt.x, pt.y
+            raw_mx, raw_my = pt.x, pt.y
         end
     end
-    if not mx then
+    if not raw_mx then
         local ok_im, mp = pcall(imgui.get_mouse)
         if ok_im and mp then
-            mx, my = mp.x, mp.y
+            raw_mx, raw_my = mp.x, mp.y
         end
     end
-    if mx and my then
-        state.mouse_moved = (math.abs(mx - state.mx) > 0.5) or (math.abs(my - state.my) > 0.5)
-        state.prev_mx, state.prev_my = state.mx, state.my
-        state.mx, state.my = mx, my
-    else
-        state.mouse_moved = false
+
+    local cl, cr, cm = poll_unified_mkb_and_mouse()
+    local t_down, t_trig, t_rel, t_x, t_y, t_has_pos = poll_native_touch()
+
+    -- Dual-Modality Pointer Arbitration + Mouse Promotion Guard (Buxton 3-State)
+    local native_touch_active = t_down or t_trig or t_rel
+    if native_touch_active then
+        pointer.last_touch_frame = state.frame_count
     end
+    local in_promo_guard = (not native_touch_active)
+        and ((state.frame_count - pointer.last_touch_frame) <= cfg.touch_promotion_guard_frames)
+
+    local raw_mouse_moved = false
+    if raw_mx and raw_my then
+        raw_mouse_moved = (math.abs(raw_mx - state.prev_mx) > 1.5) or (math.abs(raw_my - state.prev_my) > 1.5)
+    end
+
+    if cfg.input_modality_mode == 3 then
+        pointer.type = "mouse"
+    elseif cfg.input_modality_mode == 2 then
+        pointer.type = "touch"
+    else
+        -- Auto Mode: Native Touch wins immediately; Mouse resumes only after promotion guard expires
+        if native_touch_active or in_promo_guard then
+            pointer.type = "touch"
+        elseif raw_mouse_moved or cl or cr or cm then
+            pointer.type = "mouse"
+            pointer.last_mouse_frame = state.frame_count
+        end
+    end
+
+    -- Compute unified pointer coordinates & contact state
+    local px, py = pointer.x, pointer.y
+    if native_touch_active and t_has_pos then
+        px, py = t_x, t_y
+    elseif (not in_promo_guard) and raw_mx and raw_my then
+        px, py = raw_mx, raw_my
+    end
+
+    local p_down, p_trig, p_rel
+    if native_touch_active then
+        p_down, p_trig, p_rel = t_down, t_trig, t_rel
+        if cl then
+            pointer.promoted_suppressed = pointer.promoted_suppressed + 1
+        end
+    elseif in_promo_guard then
+        -- Suppress Windows touch-to-mouse synthetic M1/release during cooldown
+        p_down, p_trig, p_rel = false, false, false
+        if cl then
+            pointer.promoted_suppressed = pointer.promoted_suppressed + 1
+        end
+    else
+        p_down = state.curr_down_l
+        p_trig = cl
+        p_rel  = (not p_down) and pointer.prev_down
+    end
+
+    pointer.prev_x, pointer.prev_y = pointer.x, pointer.y
+    pointer.x, pointer.y = px, py
+    pointer.moved = (math.abs(px - pointer.prev_x) > 0.5) or (math.abs(py - pointer.prev_y) > 0.5)
+    pointer.prev_down = pointer.down
+    pointer.down = p_down
+    pointer.trig = p_trig
+    pointer.rel  = p_rel
+
+    if p_trig then
+        pointer.down_x = px
+        pointer.down_y = py
+        pointer.drag_dx = 0.0
+        pointer.drag_dy = 0.0
+        pointer.is_dragging = false
+        pointer.hold_frames = 1
+    elseif p_down then
+        pointer.drag_dx = px - pointer.down_x
+        pointer.drag_dy = py - pointer.down_y
+        if not pointer.is_dragging then
+            local dist_sq = pointer.drag_dx * pointer.drag_dx + pointer.drag_dy * pointer.drag_dy
+            if dist_sq >= (cfg.touch_slop_px * cfg.touch_slop_px) then
+                pointer.is_dragging = true
+            end
+        end
+        pointer.hold_frames = pointer.hold_frames + 1
+    else
+        pointer.drag_dx = 0.0
+        pointer.drag_dy = 0.0
+        pointer.is_dragging = false
+        pointer.hold_frames = 0
+    end
+
+    -- Keep legacy state.mx/my synced to unified pointer so all existing hitboxes work for both Mouse & Touch
+    state.prev_mx, state.prev_my = raw_mx or state.prev_mx, raw_my or state.prev_my
+    state.mx, state.my = pointer.x, pointer.y
+    state.mouse_moved = pointer.moved
 
     update_screen_rects()
     local _, in_sub, _, _, nx, ny = get_screen_mouse_coords(1)
@@ -487,22 +1726,40 @@ local function poll_mouse_and_screen()
     local _, in_main = get_screen_mouse_coords(0)
     local in_any_screen = in_sub or in_main
 
-    local cl, cr, cm = read_mouse_buttons()
+    update_context_state()
+    compute_custom_pad_mask()
+
     local ui_open = reframework:is_drawing_ui()
-    local allow_clicks = cfg.enabled and (not ui_open or (cfg.allow_click_with_menu and in_any_screen))
+    local allow_clicks = cfg.enabled and (not rebind.active)
+        and (not ui_open or (cfg.allow_click_with_menu and in_any_screen))
     state.clicks_blocked_by_ui = (ui_open and not cfg.allow_click_with_menu)
 
-    if allow_clicks then
-        if cl then
+    -- Expire stale unconsumed clicks after 1 frame so clicking empty space NEVER fires later on hover!
+    if state.pending_lclick and (state.frame_count - state.pending_lclick_frame > 1) then
+        state.pending_lclick = false
+    end
+    if state.pending_rclick and (state.frame_count - state.pending_rclick_frame > 1) then
+        state.pending_rclick = false
+    end
+    if state.pending_mclick and (state.frame_count - state.pending_mclick_frame > 1) then
+        state.pending_mclick = false
+    end
+
+    -- Latch Stylus/Touch triggers when NOT in active Battle (covers MENU & FIELD touch bridges!)
+    if allow_clicks and ctx.current ~= "BATTLE" then
+        if pointer.trig then
             state.pending_lclick = true
+            state.pending_lclick_frame = state.frame_count
             state.click_count_l = state.click_count_l + 1
         end
-        if cr then
+        if cr and pointer.type == "mouse" then
             state.pending_rclick = true
+            state.pending_rclick_frame = state.frame_count
             state.click_count_r = state.click_count_r + 1
         end
-        if cm then
+        if cm and pointer.type == "mouse" then
             state.pending_mclick = true
+            state.pending_mclick_frame = state.frame_count
             state.click_count_m = state.click_count_m + 1
         end
     else
@@ -615,7 +1872,7 @@ local function handle_rr12_custom(custom_obj, is_rr2)
     local cur_idx = safe_field(custom_obj, "mCursorIndex")
     local key_trg = safe_field(custom_obj, "mKeyTrg") or 0
 
-    if hit and cfg.hover_moves_cursor and state.mouse_moved and cur_idx ~= hit.id then
+    if hit and should_hover_move_cursor() and cur_idx ~= hit.id then
         safe_set_field(custom_obj, "mCursorIndex", hit.id)
         safe_call(custom_obj, "setCustomCursorLineIndex")
         safe_call(custom_obj, "transCustomSelectCursor")
@@ -814,7 +2071,7 @@ local function handle_rr3_custom_pre(custom_obj)
 
     local cur_item = safe_field(sel_param, "SelectItem")
 
-    if hit and cfg.hover_moves_cursor and state.mouse_moved and cur_item ~= hit.id then
+    if hit and should_hover_move_cursor() and cur_item ~= hit.id then
         safe_set_field(sel_param, "SelectItem", hit.id)
         safe_call(custom_obj, "putCardSelectCursor")
     end
@@ -1193,7 +2450,7 @@ local function handle_rr3_choice_unified(player, msg_talk, msg_sel, moji_param)
         end
     end
 
-    if hit and cfg.hover_moves_cursor and state.mouse_moved and (cur_x ~= hit.ix or cur_y ~= hit.iy) then
+    if hit and should_hover_move_cursor() and (cur_x ~= hit.ix or cur_y ~= hit.iy) then
         apply_cursor(hit)
     end
 
@@ -1271,7 +2528,7 @@ local function handle_play_message(player, moji_param)
                                 safe_call(active_win, "setSelectedIndex(System.UInt32)", b.idx1d)
                             end
                         end
-                        if hit and cfg.hover_moves_cursor and state.mouse_moved and cur_idx ~= hit.idx1d then
+                        if hit and should_hover_move_cursor() and cur_idx ~= hit.idx1d then
                             apply_cursor(hit)
                         end
                         local _, in_scr = get_screen_mouse_coords(eng)
@@ -1307,6 +2564,324 @@ local function handle_dialog_wait_key(player, moji_param)
 end
 
 -- ============================================================================
+-- PART 3: SF1 / SF2 Field Touch Access (app.cTouchAccessManager)
+-- ============================================================================
+local ACCESS_TYPE_LABELS = {
+    [0] = "NONE",
+    [1] = "TRANSER",
+    [2] = "PLUG_IN",
+    [3] = "WARP",
+}
+
+local function poll_field_touch_access_passive()
+    if not cfg.enabled or not cfg.enable_field_touch_access then return end
+    if not fn_get_rr12_gsys then return end
+    local ok_g, gsys = pcall(function() return fn_get_rr12_gsys:call(nil) end)
+    if not ok_g or not gsys or safe_call(gsys, "get_SystemReady") ~= true then return end
+
+    local game = safe_field(gsys, "S_cGame")
+    local rno0 = game and safe_field(game, "mRno0") or nil
+    if rno0 ~= RR12_GAMEMAIN_GAME then return end
+
+    local mgr = safe_field(gsys, "touchAccessManager")
+    if not mgr then return end
+    local acc_list = safe_field(mgr, "_AccessList")
+    if not acc_list then return end
+
+    local count = safe_call(acc_list, "get_Count") or 0
+    local boxes = {}
+    local hit_box = nil
+    local eng = cfg.field_access_engine or 0
+    local screen_rect, in_scr = get_screen_mouse_coords(eng)
+
+    for i = 0, math.min(count - 1, 63) do
+        local param = safe_call(acc_list, "get_Item", i)
+        if param then
+            local pw = safe_field(param, "Width") or 0
+            local ph = safe_field(param, "Height") or 0
+            local atype = safe_field(param, "mAccessType") or 0
+            local st = safe_field(param, "mStatus") or 0
+            if pw > 0 and ph > 0 and atype ~= 0 and ((not cfg.field_access_only_live) or st ~= 0) then
+                local px = (safe_field(param, "PosX") or 0) + (safe_field(param, "mTofsX") or 0)
+                local py = (safe_field(param, "PosY") or 0) + (safe_field(param, "mTofsY") or 0)
+                local nx = cfg.field_access_center_anchor and (px - pw * 0.5) or px
+                local ny = cfg.field_access_center_anchor and (py - ph * 0.5) or py
+
+                -- Skip off-screen entries outside NDS 256x192 viewport
+                if (nx + pw) > 0 and nx < NDS_W and (ny + ph) > 0 and ny < NDS_H and screen_rect then
+                    local wx, wy, ww, wh = nds_rect_to_window(eng, nx, ny, pw, ph)
+                    if wx then
+                        local id = safe_field(param, "Id") or 0
+                        local touch_id = safe_field(param, "mTouchId") or 0
+                        local is_hit = in_scr and point_in_rect(pointer.x, pointer.y, wx, wy, ww, wh)
+                        local b = {
+                            id = id,
+                            touch_id = touch_id,
+                            access_type = atype,
+                            status = st,
+                            label = string.format("%s#%d s=%d",
+                                ACCESS_TYPE_LABELS[atype] or tostring(atype), id, st),
+                            x = wx,
+                            y = wy,
+                            w = ww,
+                            h = wh,
+                            hit = is_hit,
+                        }
+                        table.insert(boxes, b)
+                        if is_hit and not hit_box then
+                            hit_box = b
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    state.field_access_hitboxes = boxes
+    if #boxes > 0 then
+        state.last_field_access_frame = state.frame_count
+        if state.active_game == "None" then
+            state.active_game = "RR1/2"
+        end
+    end
+
+    -- Verified in SF1/SF2: callers sweep IsTouchCheck(mTouchId, ACCESS_TYPE) on frames where DS KEY_A triggers!
+    if hit_box and state.pending_lclick then
+        state.pending_lclick = false
+        field_access_trig.active = true
+        field_access_trig.matched_once = false
+        field_access_trig.matched_frame = -100
+        field_access_trig.id = hit_box.id
+        field_access_trig.touch_id = hit_box.touch_id
+        field_access_trig.access_type = hit_box.access_type
+        field_access_trig.armed_frame = state.frame_count
+        field_access_trig.last_click = string.format("%s id=%d tid=%d t=%d s=%d bit=[%s]",
+            ACCESS_TYPE_LABELS[hit_box.access_type] or tostring(hit_box.access_type),
+            hit_box.id, hit_box.touch_id, hit_box.access_type, hit_box.status,
+            format_ds_mask(field_access_trig.trigger_bit))
+        inject_dialog_key(field_access_trig.trigger_bit, nil)
+    end
+end
+
+-- ============================================================================
+-- PART 4: SF3 Universal SubScreens, Field Popups, Fingerprint & 10-Key Numkey
+-- ============================================================================
+local function collect_rr3_subscrn_touch_boxes(sub_ctrl)
+    if not cfg.enabled or not cfg.enable_rr3_subscreen_touch then return end
+    local mem = safe_field(sub_ctrl, "mMember")
+    if not mem then return end
+
+    local works = {}
+    local seen_works = {}
+    local function push_work(w)
+        if not w then return end
+        local ok_a, addr = pcall(function() return w:get_address() end)
+        local key = (ok_a and addr) or tostring(w)
+        if not seen_works[key] then
+            seen_works[key] = true
+            table.insert(works, w)
+        end
+    end
+    push_work(safe_field(mem, "mpActiveScrn"))
+    push_work(safe_field(mem, "mpOtherScrn"))
+
+    local boxes = {}
+    local best_hit = nil
+
+    for _, work in ipairs(works) do
+        local work_eng = safe_field(work, "EngineId")
+        if type(work_eng) ~= "number" then work_eng = 1 end
+        local work_scrn = safe_field(work, "pScrn")
+        local work_scrn_addr = 0
+        if work_scrn then
+            local ok_sa, sa = pcall(function() return work_scrn:get_address() end)
+            if ok_sa and type(sa) == "number" then work_scrn_addr = sa end
+        end
+
+        local node = safe_field(work, "pPrmRoot")
+        local steps = 0
+        while node and steps < 256 do
+            steps = steps + 1
+            local ok_td, ntd = pcall(function() return node:get_type_definition() end)
+            if ok_td and td_rr3_prm_touch and ntd == td_rr3_prm_touch then
+                if safe_call(node, "getTouchEnable") == true then
+                    local l = safe_call(node, "getGlobalTouchLeft") or 0
+                    local t = safe_call(node, "getGlobalTouchTop") or 0
+                    local r = safe_call(node, "getGlobalTouchRight") or 0
+                    local b = safe_call(node, "getGlobalTouchBottom") or 0
+                    if r > l and b > t then
+                        local eng = safe_call(node, "getEngineId")
+                        if type(eng) ~= "number" or (eng ~= 0 and eng ~= 1) then
+                            eng = work_eng
+                        end
+                        local wx, wy, ww, wh = nds_rect_to_window(eng, l, t, r - l, b - t)
+                        if wx then
+                            local ctrl_id = safe_call(node, "getCtrlId") or 0
+                            local z = safe_field(node, "zOrder") or 0
+                            local ok_na, naddr = pcall(function() return node:get_address() end)
+                            local node_scrn = safe_call(node, "getScrn")
+                            local scrn_addr = work_scrn_addr
+                            if node_scrn then
+                                local ok_nsa, nsa = pcall(function() return node_scrn:get_address() end)
+                                if ok_nsa and type(nsa) == "number" and nsa ~= 0 then
+                                    scrn_addr = nsa
+                                end
+                            end
+                            local is_hit = point_in_rect(pointer.x, pointer.y, wx, wy, ww, wh)
+                            local box = {
+                                addr = (ok_na and type(naddr) == "number") and naddr or 0,
+                                scrn_addr = scrn_addr,
+                                ctrl_id = ctrl_id,
+                                engine_id = eng,
+                                z = z,
+                                label = string.format("ID:%d z:%d", ctrl_id, z),
+                                x = wx,
+                                y = wy,
+                                w = ww,
+                                h = wh,
+                                hit = is_hit,
+                            }
+                            table.insert(boxes, box)
+                            if is_hit then
+                                if not best_hit then
+                                    best_hit = box
+                                elseif cfg.rr3_touch_higher_z_on_top then
+                                    if box.z >= best_hit.z then best_hit = box end
+                                else
+                                    if box.z <= best_hit.z then best_hit = box end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            node = safe_field(node, "mpNext")
+        end
+    end
+
+    state.rr3_touch_hitboxes = boxes
+    state.rr3_touch_hit = best_hit
+    if #boxes > 0 then
+        state.rr3_subscrn_active = true
+        state.last_rr3_sub_frame = state.frame_count
+        if state.active_game == "None" then
+            state.active_game = "RR3"
+        end
+    end
+end
+
+local NUMKEY_LABELS = {
+    [0] = "0", [1] = "1", [2] = "2", [3] = "3", [4] = "4",
+    [5] = "5", [6] = "6", [7] = "7", [8] = "8", [9] = "9",
+    [10] = "BS", [11] = "OK",
+}
+
+local function build_rr3_numkey_boxes(pop_numkey)
+    local boxes = {}
+    local hit_box = nil
+    local eng = 1
+    local m_touch = safe_field(pop_numkey, "mTouch")
+    if m_touch then
+        local e = safe_call(m_touch, "getEngineId")
+        if e == 0 or e == 1 then eng = e end
+    end
+
+    local screen_rect, in_scr = get_screen_mouse_coords(eng)
+    if not screen_rect then return boxes, nil end
+
+    -- Priority 1: Read live GUI item bounds from _Tenkey._InputList (via.gui.SimpleList)
+    local tenkey = safe_field(pop_numkey, "_Tenkey")
+    local input_list = tenkey and safe_field(tenkey, "_InputList")
+    if tenkey and input_list and safe_call(input_list, "get_ActualVisible") ~= false then
+        local rtt_w, rtt_h = get_gui_rtt_size(tenkey)
+        local item_sz = safe_call(input_list, "get_ItemSize")
+        local iw, ih = read_size(item_sz)
+        if not iw or iw < 10 then iw = 140.0 end
+        if not ih or ih < 10 then ih = 110.0 end
+        local cp = safe_call(input_list, "get_ItemControlPoint")
+        if type(cp) ~= "number" then cp = 5 end
+
+        local items = safe_call(input_list, "get_ItemInstTbl") or safe_call(input_list, "get_Items")
+        if items then
+            local count = safe_call(items, "get_Length") or 0
+            for i = 0, math.min(count - 1, 11) do
+                local item = safe_call(items, "get_Item", i)
+                if item and safe_call(item, "get_ActualVisible") ~= false then
+                    local gx, gy = read_vec(safe_call(item, "get_GlobalPosition"))
+                    if gx and gy then
+                        local idx = safe_call(item, "get_GlobalIndex")
+                        if type(idx) ~= "number" or idx < 0 or idx > 11 then idx = i end
+                        local wx, wy, ww, wh = rtt_rect_to_window(screen_rect, rtt_w, rtt_h, gx, gy, iw, ih, cp)
+                        local is_hit = in_scr and point_in_rect(pointer.x, pointer.y, wx, wy, ww, wh)
+                        local b = {
+                            idx = idx,
+                            label = "Key:" .. (NUMKEY_LABELS[idx] or tostring(idx)),
+                            x = wx,
+                            y = wy,
+                            w = ww,
+                            h = wh,
+                            hit = is_hit,
+                        }
+                        table.insert(boxes, b)
+                        if is_hit and not hit_box then hit_box = b end
+                    end
+                end
+            end
+        end
+    end
+
+    -- Priority 2: Calibrated NDS 3x4 keypad fallback inside popup rect (1..9 / BS, 0, OK)
+    if #boxes == 0 then
+        local bx0, by0, bw0, bh0 = 68.0, 44.0, 120.0, 124.0
+        if m_touch then
+            local l = safe_call(m_touch, "getGlobalTouchLeft") or 0
+            local t = safe_call(m_touch, "getGlobalTouchTop") or 0
+            local r = safe_call(m_touch, "getGlobalTouchRight") or 0
+            local b = safe_call(m_touch, "getGlobalTouchBottom") or 0
+            if (r - l) >= 48 and (b - t) >= 48 then
+                bx0, by0, bw0, bh0 = l + 8.0, t + 28.0, (r - l) - 16.0, (b - t) - 36.0
+            end
+        end
+        local grid = {
+            { 1, 2, 3 },
+            { 4, 5, 6 },
+            { 7, 8, 9 },
+            { 10, 0, 11 },
+        }
+        local cw = bw0 / 3.0
+        local ch = bh0 / 4.0
+        for row = 1, 4 do
+            for col = 1, 3 do
+                local idx = grid[row][col]
+                local wx, wy, ww, wh = nds_rect_to_window(
+                    eng,
+                    bx0 + (col - 1) * cw,
+                    by0 + (row - 1) * ch,
+                    cw,
+                    ch
+                )
+                if wx then
+                    local is_hit = in_scr and point_in_rect(pointer.x, pointer.y, wx, wy, ww, wh)
+                    local b = {
+                        idx = idx,
+                        label = "Key:" .. (NUMKEY_LABELS[idx] or tostring(idx)),
+                        x = wx,
+                        y = wy,
+                        w = ww,
+                        h = wh,
+                        hit = is_hit,
+                    }
+                    table.insert(boxes, b)
+                    if is_hit and not hit_box then hit_box = b end
+                end
+            end
+        end
+    end
+
+    return boxes, hit_box
+end
+
+-- ============================================================================
 -- Install Hooks
 -- ============================================================================
 local function install_hook(type_name, method_name, pre_fn, post_fn)
@@ -1331,6 +2906,78 @@ local function get_active_pad_mask()
     return mask
 end
 
+-- ============================================================================
+-- Game MKB Suppression & Forwarding Hooks (keeps Gamepad & Launcher 100% intact)
+-- ============================================================================
+local apply_mkb_stack = {}
+install_hook("ace.cGameInput", "applyFromMouseKeyboard",
+    function(args)
+        local obj = sdk.to_managed_object(args[2])
+        local is_ingame_mkb = false
+        if obj and td_mkb_ingame then
+            local ok_td, obj_td = pcall(function() return obj:get_type_definition() end)
+            if ok_td and obj_td == td_mkb_ingame then
+                is_ingame_mkb = true
+                local addr = sdk.to_int64(args[2])
+                if addr ~= 0 then
+                    ctx.cached_mkb_ingame_addr = addr
+                end
+            end
+        end
+        table.insert(apply_mkb_stack, is_ingame_mkb and obj or false)
+    end,
+    function(retval)
+        local obj = table.remove(apply_mkb_stack)
+        if obj and cfg.enabled and cfg.enable_custom_keybinds then
+            local mask = compute_custom_pad_mask()
+            if cfg.override_game_mkb then
+                -- Clear ONLY the 12 DS ingame keys (preserve _TouchPos / _MouseDeltaPos!)
+                for k = 0, 11 do
+                    safe_call(obj, "clearKey", k)
+                end
+                ctx.mkb_suppressed_count = ctx.mkb_suppressed_count + 1
+            end
+            -- Forward our context-split custom keybinds into _Keys so direct readers see them too
+            for k = 0, 11 do
+                local bit = INGAME_KEY_TO_DS_BIT[k]
+                if bit and (mask & bit) ~= 0 then
+                    safe_call(obj, "enableSuccess", k)
+                end
+            end
+        end
+        return retval
+    end
+)
+
+local ingame_success_stack = {}
+install_hook("app.cIngameInputBase", "success",
+    function(args)
+        local entry = false
+        if cfg.enabled and cfg.enable_custom_keybinds and ctx.cached_mkb_ingame_addr ~= 0 then
+            if sdk.to_int64(args[2]) == ctx.cached_mkb_ingame_addr then
+                entry = sdk.to_int64(args[3]) & 0xFFFFFFFF
+            end
+        end
+        table.insert(ingame_success_stack, entry)
+    end,
+    function(retval)
+        local key_enum = table.remove(ingame_success_stack)
+        if key_enum ~= false then
+            local bit = INGAME_KEY_TO_DS_BIT[key_enum]
+            if bit then
+                local mask = (key_enum == 0) and compute_custom_pad_mask() or ctx.last_custom_mask
+                local active = (mask & bit) ~= 0
+                if cfg.override_game_mkb then
+                    return sdk.to_ptr(active and 1 or 0)
+                elseif active then
+                    return sdk.to_ptr(1)
+                end
+            end
+        end
+        return retval
+    end
+)
+
 -- Hardware-level DS pad injection: makePad(UInt16) is called by BOTH cPad.read() and cPad.read(UInt16)!
 install_hook("app.cPad", "makePad",
     function(args)
@@ -1349,12 +2996,20 @@ install_hook("app.cPad", "makePad",
 install_hook("app.cPad", "PadReadDS",
     function(args) end,
     function(retval)
+        local orig = sdk.to_int64(retval) & 0xFFFF
+        ctx.last_pad_orig = orig
+        local extra = 0
+        if cfg.enabled and cfg.enable_custom_keybinds then
+            extra = extra | compute_custom_pad_mask()
+        end
         if ds_pulse.mask ~= 0 then
             if ds_pulse.fired_frame < 0 then
                 ds_pulse.fired_frame = state.frame_count
             end
-            local orig = sdk.to_int64(retval) & 0xFFFF
-            return sdk.to_ptr(orig | ds_pulse.mask)
+            extra = extra | ds_pulse.mask
+        end
+        if extra ~= 0 then
+            return sdk.to_ptr(orig | extra)
         end
         return retval
     end
@@ -1407,6 +3062,101 @@ install_hook("app.cPad", "readOn",
         return retval
     end
 )
+
+-- ============================================================================
+-- Context-Tracking Hooks (Battle / Pause / Custom / Result / Field / SubMenu)
+-- ============================================================================
+-- Active Battle Hooks (SF1 / SF2 / SF3)
+install_hook("app.rr1.cBattle", "battleMoveBattling",
+    function(args)
+        ctx.last_battle_frame = state.frame_count
+        ctx.battle_game = "RR1"
+    end,
+    function(retval) return retval end
+)
+
+install_hook("app.rr2.cBattle", "battleMoveBattling",
+    function(args)
+        ctx.last_battle_frame = state.frame_count
+        ctx.battle_game = "RR2"
+    end,
+    function(retval) return retval end
+)
+
+install_hook("app.rr3.cBattle", "btlMain",
+    function(args)
+        ctx.last_battle_frame = state.frame_count
+        ctx.battle_game = "RR3"
+    end,
+    function(retval) return retval end
+)
+
+-- Battle Pause Hooks (SF1 / SF2 / SF3) -> route to MENU context
+install_hook("app.rr1.cBattle", "battlePauseProc",
+    function(args) ctx.last_battle_pause_frame = state.frame_count end,
+    function(retval) return retval end
+)
+
+install_hook("app.rr2.cBattle", "battlePauseProc",
+    function(args) ctx.last_battle_pause_frame = state.frame_count end,
+    function(retval) return retval end
+)
+
+install_hook("app.rr3.cPhaseBattle", "movePause",
+    function(args) ctx.last_battle_pause_frame = state.frame_count end,
+    function(retval) return retval end
+)
+
+-- Custom Screen Any-State Hooks (covers Card Info, Escape, Roulette, Best Combo, etc.)
+install_hook("app.rr1.cCustom", "moveCustom",
+    function(args) ctx.last_custom_any_frame = state.frame_count end,
+    function(retval) return retval end
+)
+
+install_hook("app.rr2.cCustom", "moveCustom",
+    function(args) ctx.last_custom_any_frame = state.frame_count end,
+    function(retval) return retval end
+)
+
+-- Battle Result Hooks (SF1 / SF2 / SF3) -> route to MENU context
+install_hook("app.rr1.cBattle", "battleMoveResult",
+    function(args) ctx.last_result_frame = state.frame_count end,
+    function(retval) return retval end
+)
+
+install_hook("app.rr2.cBattle", "battleMoveResult",
+    function(args) ctx.last_result_frame = state.frame_count end,
+    function(retval) return retval end
+)
+
+install_hook("app.rr3.cPhaseBattle", "moveResult",
+    function(args) ctx.last_result_frame = state.frame_count end,
+    function(retval) return retval end
+)
+
+-- Field Exploration Hooks (SF3 only; SF1/SF2 Field is detected passively via S_cGame.mRno0 to avoid hooking cPlayer)
+install_hook("app.rr3.cPhaseField", "mainField",
+    function(args) ctx.last_field_frame = state.frame_count end,
+    function(retval) return retval end
+)
+
+install_hook("app.rr3.cPhaseField", "mainFieldOnly",
+    function(args) ctx.last_field_frame = state.frame_count end,
+    function(retval) return retval end
+)
+
+install_hook("app.rr3.cFieldPlayer", "main",
+    function(args) ctx.last_field_frame = state.frame_count end,
+    function(retval) return retval end
+)
+
+-- RR3 Field Sub-Menus & Pause Hooks -> route to MENU context
+for _, mname in ipairs({ "mainSubMenu", "mainSubFolder", "mainSubInput", "mainPause_00", "mainPause_01", "mainSubscrnTutoWait" }) do
+    install_hook("app.rr3.cPhaseField", mname,
+        function(args) ctx.last_submenu_frame = state.frame_count end,
+        function(retval) return retval end
+    )
+end
 
 -- Battle Custom Screen Hooks
 install_hook("app.rr1.cCustom", "procCustomSelectKey",
@@ -1491,10 +3241,242 @@ install_hook("app.MessageDataPlayer", "waitKeyFunc_key_nc",
 )
 
 -- ============================================================================
+-- Native Touch Event Hook (ace.cTouchInputInfo.onTouchEvent)
+-- ============================================================================
+install_hook("ace.cTouchInputInfo", "onTouchEvent",
+    function(args)
+        if not cfg.enabled or cfg.input_modality_mode == 3 then return end
+        local ok, ginfo = pcall(function()
+            return sdk.to_valuetype(args[3], "via.hid.TouchGestureInfo")
+        end)
+        if not ok or not ginfo then return end
+        local gstate = safe_field(ginfo, "state")
+        local gpos = safe_field(ginfo, "position")
+        local px, py = convert_touch_point_to_window(gpos)
+        if px and py then
+            native_touch.x = px
+            native_touch.y = py
+            native_touch.has_pos = true
+        end
+        native_touch.last_event_frame = state.frame_count
+        -- via.hid.GestureState: Update=0, Begin=1, End=2, Cancel=3, BeginOneShot=4
+        if gstate == 1 or gstate == 4 then
+            native_touch.down = true
+            native_touch.trig_latch = true
+        elseif gstate == 0 then
+            native_touch.down = true
+        elseif gstate == 2 or gstate == 3 then
+            native_touch.down = false
+            native_touch.rel_latch = true
+        end
+    end,
+    function(retval) return retval end
+)
+
+-- ============================================================================
+-- SF1 / SF2 Field Touch Access Hook (app.cTouchAccessManager.IsTouchCheck only;
+-- _AccessList is polled passively in re.on_frame to avoid hooking Update)
+-- ============================================================================
+local field_access_check_stack = {}
+install_hook("app.cTouchAccessManager", "IsTouchCheck",
+    function(args)
+        if cfg.enabled and cfg.enable_field_touch_access then
+            local id = sdk.to_int64(args[3]) & 0xFFFF
+            local atype = sdk.to_int64(args[4]) & 0xFFFFFFFF
+            field_access_trig.calls = field_access_trig.calls + 1
+            field_access_trig.last_call = string.format("id=%d type=%d", id, atype)
+            table.insert(field_access_check_stack, { id = id, atype = atype })
+        else
+            table.insert(field_access_check_stack, false)
+        end
+    end,
+    function(retval)
+        local entry = table.remove(field_access_check_stack)
+        if entry then
+            local orig = sdk.to_int64(retval) & 0xFF
+            if field_access_trig.active and (state.frame_count - field_access_trig.armed_frame) <= 4 then
+                local id_match = (entry.id == field_access_trig.touch_id) or (entry.id == field_access_trig.id)
+                local type_match = (entry.atype == field_access_trig.access_type) or (field_access_trig.access_type == 0)
+                local is_target = id_match and type_match and (not field_access_trig.matched_once)
+                if is_target then
+                    field_access_trig.matched_once = true
+                    field_access_trig.matched_frame = state.frame_count
+                    field_access_trig.matches = field_access_trig.matches + 1
+                    return sdk.to_ptr(1)
+                else
+                    -- Suppress unrelated _CurrentCursor while routing our explicit click
+                    return sdk.to_ptr(0)
+                end
+            elseif orig ~= 0 then
+                field_access_trig.orig_true = field_access_trig.orig_true + 1
+                field_access_trig.last_orig_true = string.format("id=%d type=%d @f%d",
+                    entry.id, entry.atype, state.frame_count)
+            end
+        end
+        return retval
+    end
+)
+
+-- ============================================================================
+-- SF3 Universal SubScreens, Popups, Fingerprint Hold & 10-Key Numkey Hooks
+-- ============================================================================
+install_hook("app.rr3.cSubControl", "move",
+    function(args)
+        local sub_ctrl = sdk.to_managed_object(args[2])
+        if sub_ctrl then collect_rr3_subscrn_touch_boxes(sub_ctrl) end
+    end,
+    function(retval) return retval end
+)
+
+local rr3_touch_result_stack = {}
+install_hook("app.rr3.cSubscrn", "getTouchResult",
+    function(args)
+        table.insert(rr3_touch_result_stack, {
+            scrn_addr = sdk.to_int64(args[2]),
+            out_ctrl = args[3],
+            out_status = args[4],
+        })
+    end,
+    function(retval)
+        local entry = table.remove(rr3_touch_result_stack)
+        if entry and cfg.enabled and cfg.enable_rr3_subscreen_touch then
+            local orig = sdk.to_int64(retval) & 0xFF
+            local hit = state.rr3_touch_hit
+            if orig == 0 and hit and (hit.scrn_addr == 0 or hit.scrn_addr == entry.scrn_addr) then
+                local status = 0
+                if state.pending_lclick or pointer.trig then
+                    status = 3 -- TRG (1) | ON (2)
+                    state.pending_lclick = false
+                    state.injected_count = state.injected_count + 1
+                elseif pointer.down then
+                    status = 2 -- ON (2)
+                elseif pointer.rel then
+                    status = 4 -- REL (4)
+                end
+                if status ~= 0 then
+                    write_ref_u32(entry.out_ctrl, hit.ctrl_id)
+                    write_ref_u32(entry.out_status, status)
+                    return sdk.to_ptr(1)
+                end
+            end
+        end
+        return retval
+    end
+)
+
+local rr3_prm_hit_stack = {}
+install_hook("app.rr3.cSubscrnPrmTouch", "isHitTouch",
+    function(args)
+        local self_addr = sdk.to_int64(args[2])
+        local arg_addr = sdk.to_int64(args[3])
+        table.insert(rr3_prm_hit_stack, (arg_addr ~= 0) and arg_addr or self_addr)
+    end,
+    function(retval)
+        local target_addr = table.remove(rr3_prm_hit_stack)
+        if target_addr and cfg.enabled and cfg.enable_rr3_subscreen_touch then
+            local orig = sdk.to_int64(retval) & 0xFF
+            local hit = state.rr3_touch_hit
+            if orig == 0 and hit and hit.addr ~= 0 and target_addr == hit.addr
+                and (pointer.down or pointer.trig or state.pending_lclick) then
+                return sdk.to_ptr(1)
+            end
+        end
+        return retval
+    end
+)
+
+local rr3_finger_stack = {}
+install_hook("app.rr3.cSubscrnPopFinger", "isTouchArea",
+    function(args)
+        table.insert(rr3_finger_stack, sdk.to_managed_object(args[2]) or false)
+    end,
+    function(retval)
+        local pop = table.remove(rr3_finger_stack)
+        if pop and cfg.enabled and cfg.enable_rr3_subscreen_touch then
+            state.last_rr3_finger_frame = state.frame_count
+            if state.active_game == "None" then state.active_game = "RR3" end
+
+            local eng = 1
+            local nx, ny, nw, nh = 48.0, 32.0, 160.0, 144.0
+            local m_touch = safe_field(pop, "mTouch")
+            if m_touch then
+                local e = safe_call(m_touch, "getEngineId")
+                if e == 0 or e == 1 then eng = e end
+                local l = safe_call(m_touch, "getGlobalTouchLeft") or 0
+                local t = safe_call(m_touch, "getGlobalTouchTop") or 0
+                local r = safe_call(m_touch, "getGlobalTouchRight") or 0
+                local b = safe_call(m_touch, "getGlobalTouchBottom") or 0
+                if (r - l) >= 16 and (b - t) >= 16 then
+                    nx, ny, nw, nh = l, t, r - l, b - t
+                end
+            end
+
+            local wx, wy, ww, wh = nds_rect_to_window(eng, nx, ny, nw, nh)
+            local inside = wx and point_in_rect(pointer.x, pointer.y, wx, wy, ww, wh) or false
+            if wx then
+                rr3_numkey_state.finger_box = { x = wx, y = wy, w = ww, h = wh, hit = inside }
+            end
+            local orig = sdk.to_int64(retval) & 0xFF
+            if orig == 0 and pointer.down and inside then
+                state.pending_lclick = false
+                return sdk.to_ptr(1)
+            end
+        end
+        return retval
+    end
+)
+
+local rr3_numkey_stack = {}
+install_hook("app.rr3.cSubscrnPopNumkey", "getTouchArea",
+    function(args)
+        table.insert(rr3_numkey_stack, sdk.to_managed_object(args[2]) or false)
+    end,
+    function(retval)
+        local pop = table.remove(rr3_numkey_stack)
+        if pop and cfg.enabled and cfg.enable_rr3_subscreen_touch then
+            state.last_rr3_numkey_frame = state.frame_count
+            if state.active_game == "None" then state.active_game = "RR3" end
+
+            local boxes, hit = build_rr3_numkey_boxes(pop)
+            rr3_numkey_state.boxes = boxes
+            rr3_numkey_state.hit = hit
+
+            local tenkey = safe_field(pop, "_Tenkey")
+            if hit and should_hover_move_cursor() then
+                local cur = safe_field(pop, "_CurrentIndex")
+                if cur ~= hit.idx then
+                    safe_set_field(pop, "_CurrentIndex", hit.idx)
+                    if tenkey then
+                        safe_call(tenkey, "setSelectedIndex", hit.idx)
+                    end
+                end
+            end
+
+            local orig = sdk.to_int64(retval) & 0xFFFFFFFF
+            if orig >= 12 and hit and (state.pending_lclick or pointer.trig) then
+                state.pending_lclick = false
+                safe_set_field(pop, "_CurrentIndex", hit.idx)
+                if tenkey then
+                    safe_call(tenkey, "setSelectedIndex", hit.idx)
+                end
+                state.injected_count = state.injected_count + 1
+                return sdk.to_ptr(hit.idx)
+            end
+        end
+        return retval
+    end
+)
+
+re.on_config_save(function()
+    save_config()
+end)
+
+-- ============================================================================
 -- Frame Loop & Overlay Drawing
 -- ============================================================================
 re.on_frame(function()
     poll_mouse_and_screen()
+    poll_field_touch_access_passive()
 
     if not cfg.enabled then return end
 
@@ -1520,10 +3502,9 @@ re.on_frame(function()
                 end
             end
 
-            local hud = string.format("[%s/%s] NDS:(%.1f, %.1f) Hov:%s | L:%d R:%d Inj:%d",
-                state.active_game, state.active_mode, state.nds_x, state.nds_y,
-                tostring(state.hovered_choice_label or state.hovered_id),
-                state.click_count_l, state.click_count_r, state.injected_count)
+            local hud = string.format("[%s/%s | Ptr:%s | Ctx:%s(%s)] NDS:(%.1f, %.1f) Out:[%s]",
+                state.active_game, state.active_mode, pointer.type, ctx.current, ctx.source,
+                state.nds_x, state.nds_y, format_ds_mask(ctx.last_custom_mask))
             draw.text(hud, r.x + 6, r.y + 6, 0xFFFFFFFF)
         end
 
@@ -1534,58 +3515,290 @@ re.on_frame(function()
                 draw.text(b.label, b.x + 4, b.y + 4, col)
             end
         end
+
+        if #state.field_access_hitboxes > 0 then
+            for _, b in ipairs(state.field_access_hitboxes) do
+                local col = b.hit and 0xFF00FFFF or ((b.status ~= 0) and 0xFF00FF88 or 0x8800AAFF)
+                draw.outline_rect(b.x, b.y, b.w, b.h, col)
+                draw.text(b.label, b.x + 4, b.y + 4, col)
+            end
+        end
+
+        if #state.rr3_touch_hitboxes > 0 then
+            for _, b in ipairs(state.rr3_touch_hitboxes) do
+                local is_win = (state.rr3_touch_hit == b)
+                local col = is_win and 0xFF00FFFF or (b.hit and 0xFFFFFF00 or 0xAA88FF44)
+                draw.outline_rect(b.x, b.y, b.w, b.h, col)
+                draw.text(b.label, b.x + 4, b.y + 4, col)
+            end
+        end
+
+        if #rr3_numkey_state.boxes > 0 then
+            for _, b in ipairs(rr3_numkey_state.boxes) do
+                local col = b.hit and 0xFF00FFFF or 0xFFFFAA00
+                draw.outline_rect(b.x, b.y, b.w, b.h, col)
+                draw.text(b.label, b.x + 4, b.y + 4, col)
+            end
+        end
+
+        if rr3_numkey_state.finger_box then
+            local fb = rr3_numkey_state.finger_box
+            local col = (fb.hit and pointer.down) and 0xFF00FF00 or (fb.hit and 0xFF00FFFF or 0xFFFF8800)
+            draw.outline_rect(fb.x, fb.y, fb.w, fb.h, col)
+            draw.text(string.format("FINGER HOLD (f=%d)", pointer.hold_frames), fb.x + 4, fb.y + 4, col)
+        end
     end
 
-    local show_cursor = state.in_custom_select or state.in_choice_dialog or state.in_dialog_wait
-    if cfg.show_custom_cursor and show_cursor and not reframework:is_drawing_ui() then
-        local is_over_target = (state.hovered_id ~= nil) or (state.hovered_choice_label ~= nil)
-        local col = is_over_target and 0xFF00FFFF or 0xFFFFFFFF
-        local mx, my = state.mx, state.my
-        draw.filled_rect(mx - 3, my - 3, 6, 6, col)
-        draw.outline_rect(mx - 5, my - 5, 10, 10, 0xFF000000)
-        draw.line(mx - 9, my, mx - 5, my, col)
-        draw.line(mx + 5, my, mx + 9, my, col)
-        draw.line(mx, my - 9, mx, my - 5, col)
-        draw.line(mx, my + 5, mx, my + 9, col)
+    local has_interactive_ui = state.in_custom_select
+        or state.in_choice_dialog
+        or state.in_dialog_wait
+        or state.rr3_subscrn_active
+        or (#state.field_access_hitboxes > 0)
+        or (#rr3_numkey_state.boxes > 0)
+        or (rr3_numkey_state.finger_box ~= nil)
+
+    if cfg.show_custom_cursor and has_interactive_ui and not reframework:is_drawing_ui() then
+        local is_over_target = (state.hovered_id ~= nil)
+            or (state.hovered_choice_label ~= nil)
+            or (state.rr3_touch_hit ~= nil)
+            or (rr3_numkey_state.hit ~= nil)
+            or (rr3_numkey_state.finger_box ~= nil and rr3_numkey_state.finger_box.hit)
+        if not is_over_target and #state.field_access_hitboxes > 0 then
+            for _, b in ipairs(state.field_access_hitboxes) do
+                if b.hit then is_over_target = true; break end
+            end
+        end
+
+        local px, py = pointer.x, pointer.y
+        if pointer.type == "mouse" then
+            local col = is_over_target and 0xFF00FFFF or 0xFFFFFFFF
+            draw.filled_rect(px - 3, py - 3, 6, 6, col)
+            draw.outline_rect(px - 5, py - 5, 10, 10, 0xFF000000)
+            draw.line(px - 9, py, px - 5, py, col)
+            draw.line(px + 5, py, px + 9, py, col)
+            draw.line(px, py - 9, px, py - 5, col)
+            draw.line(px, py + 5, px, py + 9, col)
+        elseif pointer.down then
+            -- Touch contact ring (visible ONLY while touching screen; zero lingering cursor on touch)
+            local col = is_over_target and 0xFF00FFAA or 0xAAFFFFFF
+            draw.outline_rect(px - 14, py - 14, 28, 28, col)
+            draw.outline_rect(px - 12, py - 12, 24, 24, 0xCC000000)
+            draw.filled_rect(px - 2, py - 2, 4, 4, col)
+        end
     end
 end)
 
 -- ============================================================================
--- REFramework Settings & Calibration UI
+-- REFramework Settings, Keybind Editor & Calibration UI
 -- ============================================================================
+local function start_rebind(action_id, action_label, slot)
+    rebind.active = true
+    rebind.stage = "WAIT_RELEASE"
+    rebind.action_id = action_id
+    rebind.action_label = action_label
+    rebind.slot = slot
+    rebind.start_frame = state.frame_count
+end
+
+local function key_label(kid)
+    local kd = KEY_BY_ID[kid]
+    return kd and kd.label or "---"
+end
+
+local function draw_keybind_group(ctx_key, title)
+    if imgui.tree_node(title) then
+        local actions = CONTEXT_ACTIONS[ctx_key]
+        for _, act in ipairs(actions) do
+            local pair = cfg.keybinds[act.id]
+            if not pair then
+                pair = { "NONE", "NONE" }
+                cfg.keybinds[act.id] = pair
+            end
+
+            local is_cap_1 = rebind.active and rebind.action_id == act.id and rebind.slot == 1
+            local is_cap_2 = rebind.active and rebind.action_id == act.id and rebind.slot == 2
+
+            local lbl1 = is_cap_1 and "[ Press Key / Mouse... ]" or key_label(pair[1])
+            local lbl2 = is_cap_2 and "[ Press Key / Mouse... ]" or key_label(pair[2])
+
+            imgui.text(string.format("%-28s", act.label))
+            imgui.same_line()
+            if imgui.button(string.format(" %s ##kb_%s_1", lbl1, act.id)) then
+                start_rebind(act.id, act.label, 1)
+            end
+            imgui.same_line()
+            if imgui.button(string.format(" %s ##kb_%s_2", lbl2, act.id)) then
+                start_rebind(act.id, act.label, 2)
+            end
+            imgui.same_line()
+            if imgui.button(string.format("Clr##clr_%s", act.id)) then
+                pair[1] = "NONE"
+                pair[2] = "NONE"
+                rebuild_bound_keys()
+                save_config()
+            end
+        end
+        imgui.tree_pop()
+    end
+end
+
 re.on_draw_ui(function()
     if imgui.tree_node(MOD_NAME) then
         local changed
-        changed, cfg.enabled = imgui.checkbox("Enable Mod", cfg.enabled)
-        changed, cfg.enable_custom_screen = imgui.checkbox("Enable Battle Custom Screen Mouse", cfg.enable_custom_screen)
-        changed, cfg.enable_choice_dialogs = imgui.checkbox("Enable Choice Dialogs Mouse (Support/Noise/Yes-No)", cfg.enable_choice_dialogs)
-        changed, cfg.enable_dialog_advance = imgui.checkbox("Click Dialogue Box to Advance Text", cfg.enable_dialog_advance)
-        changed, cfg.hover_moves_cursor = imgui.checkbox("Hover Moves Cursor (Uncheck = Click-Only Stylus)", cfg.hover_moves_cursor)
-        changed, cfg.right_click_cancel = imgui.checkbox("Right Click = Cancel / Back (B)", cfg.right_click_cancel)
-        changed, cfg.middle_click_info = imgui.checkbox("Middle Click = Card Info (Y)", cfg.middle_click_info)
-        changed, cfg.show_custom_cursor = imgui.checkbox("Show Stylus Pointer", cfg.show_custom_cursor)
-        changed, cfg.debug_overlay = imgui.checkbox("Show Debug Overlay (Hitboxes)", cfg.debug_overlay)
-        changed, cfg.allow_click_with_menu = imgui.checkbox("Allow Game Clicks While Menu Open (Debug)", cfg.allow_click_with_menu)
+        local any_changed = false
+        local function chk(label, val)
+            local c, nv = imgui.checkbox(label, val)
+            if c then any_changed = true end
+            return nv
+        end
 
-        changed, cfg.pivot_mode = imgui.combo("Screen Anchor Mode", cfg.pivot_mode, {
-            "1: Top-Left Anchor (Default / Auto-Scale)",
-            "2: Center Anchor",
-        })
-        changed, cfg.rr3_higher_prio_on_top = imgui.checkbox("SF3 Overlapping Cards: Higher Prio On Top", cfg.rr3_higher_prio_on_top)
-        changed, cfg.offset_x = imgui.drag_float("Manual Offset X (Virtual 1920)", cfg.offset_x, 1.0, -960.0, 960.0)
-        changed, cfg.offset_y = imgui.drag_float("Manual Offset Y (Virtual 1080)", cfg.offset_y, 1.0, -540.0, 540.0)
+        cfg.enabled = chk("Enable Mod", cfg.enabled)
+
+        -- ====================================================================
+        -- Context-Split Custom Keybinds Section (v0.6)
+        -- ====================================================================
+        if imgui.tree_node("Custom Keybinds (Battle / Field / Menu + Mouse Buttons)") then
+            cfg.enable_custom_keybinds = chk("Enable Context-Split Custom Keybinds", cfg.enable_custom_keybinds)
+            cfg.override_game_mkb = chk("Replace Game MKB Ingame Binds (Prevent Conflicts, Gamepad OK)", cfg.override_game_mkb)
+            cfg.context_switch_guard = chk("Context-Switch Anti-Misfire Guard (Wait Release on Mode Switch)", cfg.context_switch_guard)
+
+            imgui.text(string.format("Active Context: %s (%s) | DS Out: [%s] | PadOrig: [%s]",
+                ctx.current, ctx.source, format_ds_mask(ctx.last_custom_mask), format_ds_mask(ctx.last_pad_orig)))
+
+            if rebind.active then
+                imgui.separator()
+                imgui.text(string.format(">> LISTENING [%s] (%s Slot %d): Press any Key, Mouse M1-M5, or Wheel! <<",
+                    rebind.stage, rebind.action_label, rebind.slot))
+                imgui.text("   (Press Esc to Cancel, Delete to Unbind)")
+                if imgui.button("Cancel Rebind") then
+                    rebind.active = false
+                    rebind.stage = "IDLE"
+                end
+                imgui.separator()
+            end
+
+            if imgui.button("Preset: Action MKB (WASD + M1 Buster + M2 Card)") then
+                cfg.keybinds = clone_keybinds(PRESET_ACTION_MKB)
+                rebuild_bound_keys()
+                save_config()
+            end
+            imgui.same_line()
+            if imgui.button("Preset: Classic Keyboard (WASD + J/K/L)") then
+                cfg.keybinds = clone_keybinds(PRESET_CLASSIC_KB)
+                rebuild_bound_keys()
+                save_config()
+            end
+
+            if imgui.button("Save Config") then
+                save_config()
+            end
+            imgui.same_line()
+            if imgui.button("Reload Config") then
+                load_config()
+            end
+            if config_status_msg ~= "" then
+                imgui.same_line()
+                imgui.text(config_status_msg)
+            end
+
+            imgui.text("Click any slot button [Primary] [Secondary] to bind Keyboard or Mouse (M1-M5 / Wheel):")
+            draw_keybind_group("BATTLE", "1. Battle Controls (Active Combat: Buster / Card / Shield / Custom)")
+            draw_keybind_group("FIELD",  "2. Field Controls (Exploration: Move / Interact / Dash / Menu)")
+            draw_keybind_group("MENU",   "3. Menu / Custom / Dialog / Result Controls (Confirm / Cancel)")
+
+            imgui.tree_pop()
+        end
+
+        -- ====================================================================
+        -- Dual-Modality Input (Mouse + Touchscreen Coexistence) (v0.7)
+        -- ====================================================================
+        if imgui.tree_node("Input Modality (Mouse + Native Touchscreen)") then
+            changed, cfg.input_modality_mode = imgui.combo("Pointer Modality Mode", cfg.input_modality_mode, {
+                "1: Auto (Mouse Hover + Native Touch Direct)",
+                "2: Direct Touch Only (Zero-Hover Stylus)",
+                "3: Mouse Only (Ignore Native Touch API)",
+            })
+            if changed then any_changed = true end
+
+            changed, cfg.touch_slop_px = imgui.drag_float("Touch Drag Slop (Window px)", cfg.touch_slop_px, 0.5, 2.0, 48.0)
+            if changed then any_changed = true end
+
+            changed, cfg.touch_promotion_guard_frames = imgui.slider_int("Mouse Promotion Guard (Frames)", cfg.touch_promotion_guard_frames, 0, 20)
+            if changed then any_changed = true end
+
+            imgui.text(string.format("Active Pointer: %s | NativeTouchSeen: %s (%s) | PromoSuppressed: %d",
+                pointer.type, tostring(pointer.native_touch_seen), pointer.native_touch_src, pointer.promoted_suppressed))
+            imgui.text(string.format("Pointer Down:%s Drag:%s Hold:%df | Pos:(%.1f, %.1f)",
+                tostring(pointer.down), tostring(pointer.is_dragging), pointer.hold_frames, pointer.x, pointer.y))
+
+            imgui.tree_pop()
+        end
+
+        -- ====================================================================
+        -- Stylus & Touch Controls Section
+        -- ====================================================================
+        if imgui.tree_node("Stylus & Touch Controls (Custom / Field Access / SF3 SubScreens / Dialog)") then
+            cfg.enable_custom_screen = chk("Enable Battle Custom Screen (SF1/SF2/SF3)", cfg.enable_custom_screen)
+            cfg.enable_choice_dialogs = chk("Enable Choice Dialogs (Support/Noise/Yes-No)", cfg.enable_choice_dialogs)
+            cfg.enable_dialog_advance = chk("Click/Tap Dialogue Box to Advance Text", cfg.enable_dialog_advance)
+            cfg.enable_field_touch_access = chk("Enable SF1/SF2 Field Touch Access (Wave Holes / Comps / Warps)", cfg.enable_field_touch_access)
+            if cfg.enable_field_touch_access then
+                local fa_eng_idx = (cfg.field_access_engine == 1) and 2 or 1
+                local c_fa, nv_fa = imgui.combo("SF1/SF2 Field Access Target Screen", fa_eng_idx, {
+                    "1: Main Screen (2DA / 3D Field)",
+                    "2: Sub Screen (2DB / Bottom)",
+                })
+                if c_fa then
+                    cfg.field_access_engine = (nv_fa == 2) and 1 or 0
+                    any_changed = true
+                end
+                cfg.field_access_center_anchor = chk("SF1/SF2 Field Access: Center Anchor (Toggle if hitboxes offset)", cfg.field_access_center_anchor)
+                cfg.field_access_only_live = chk("SF1/SF2 Field Access: Only Active/Live Targets (Hide s=0)", cfg.field_access_only_live)
+            end
+            cfg.enable_rr3_subscreen_touch = chk("Enable SF3 Universal SubScreens & Popups (Transer / Finger / 10-Key)", cfg.enable_rr3_subscreen_touch)
+            if cfg.enable_rr3_subscreen_touch then
+                cfg.rr3_touch_higher_z_on_top = chk("SF3 SubScreen Touch: Higher zOrder On Top", cfg.rr3_touch_higher_z_on_top)
+            end
+            cfg.hover_moves_cursor = chk("Mouse Hover Moves Cursor (Always Zero-Hover on Touch)", cfg.hover_moves_cursor)
+            cfg.right_click_cancel = chk("Right Click = Cancel / Back (B)", cfg.right_click_cancel)
+            cfg.middle_click_info = chk("Middle Click = Card Info (Y)", cfg.middle_click_info)
+            cfg.show_custom_cursor = chk("Show Stylus Pointer / Touch Ring", cfg.show_custom_cursor)
+            cfg.debug_overlay = chk("Show Debug Overlay (Hitboxes)", cfg.debug_overlay)
+            cfg.allow_click_with_menu = chk("Allow Game Clicks While Menu Open (Debug)", cfg.allow_click_with_menu)
+
+            changed, cfg.pivot_mode = imgui.combo("Screen Anchor Mode", cfg.pivot_mode, {
+                "1: Top-Left Anchor (Default / Auto-Scale)",
+                "2: Center Anchor",
+            })
+            if changed then any_changed = true end
+            cfg.rr3_higher_prio_on_top = chk("SF3 Overlapping Cards: Higher Prio On Top", cfg.rr3_higher_prio_on_top)
+            changed, cfg.offset_x = imgui.drag_float("Manual Offset X (Virtual 1920)", cfg.offset_x, 1.0, -960.0, 960.0)
+            if changed then any_changed = true end
+            changed, cfg.offset_y = imgui.drag_float("Manual Offset Y (Virtual 1080)", cfg.offset_y, 1.0, -540.0, 540.0)
+            if changed then any_changed = true end
+
+            imgui.tree_pop()
+        end
+
+        if any_changed then
+            save_config()
+        end
 
         imgui.separator()
         if state.clicks_blocked_by_ui then
-            imgui.text("NOTE: Clicks paused while REFramework menu is open (press Insert to close)")
+            imgui.text("NOTE: Inputs paused while REFramework menu is open (press Insert to close)")
         end
-        imgui.text(string.format("Game: %s | Mode: %s (Custom:%s Choice:%s Dialog:%s)",
-            state.active_game, state.active_mode,
-            tostring(state.in_custom_select), tostring(state.in_choice_dialog), tostring(state.in_dialog_wait)))
-        imgui.text(string.format("Window: %.0fx%.0f | Mouse: (%.1f, %.1f) | SubNDS: (%.1f, %.1f)",
-            state.win_w, state.win_h, state.mx, state.my, state.nds_x, state.nds_y))
-        imgui.text(string.format("Hover Custom:%s | Choice:%s",
-            tostring(state.hovered_id), tostring(state.hovered_choice_label)))
+        imgui.text(string.format("Context: %s (%s) | Ptr: %s | Game: %s | Mode: %s",
+            ctx.current, ctx.source, pointer.type, state.active_game, state.active_mode))
+        imgui.text(string.format("Active: Custom:%s Choice:%s Dialog:%s FieldAcc:%d RR3Sub:%d NumKey:%d",
+            tostring(state.in_custom_select), tostring(state.in_choice_dialog), tostring(state.in_dialog_wait),
+            #state.field_access_hitboxes, #state.rr3_touch_hitboxes, #rr3_numkey_state.boxes))
+        imgui.text(string.format("Window: %.0fx%.0f | PtrPos: (%.1f, %.1f) | SubNDS: (%.1f, %.1f)",
+            state.win_w, state.win_h, pointer.x, pointer.y, state.nds_x, state.nds_y))
+        imgui.text(string.format("Hover Custom:%s | Choice:%s | RR3Ctrl:%s | DS Out:[%s] | Suppressed:%d",
+            tostring(state.hovered_id), tostring(state.hovered_choice_label),
+            tostring(state.rr3_touch_hit and state.rr3_touch_hit.ctrl_id or nil),
+            format_ds_mask(ctx.last_custom_mask), ctx.mkb_suppressed_count))
         if state.last_msg_debug ~= "" then
             imgui.text("MsgPlayer: " .. state.last_msg_debug)
         end
@@ -1595,6 +3808,12 @@ re.on_draw_ui(function()
         imgui.text(string.format("Clicks L:%d R:%d M:%d | Injected:%d | MakePad:%d Trg:%d On:%d",
             state.click_count_l, state.click_count_r, state.click_count_m,
             state.injected_count, state.makepad_hits, state.pad_read_trg_hits, state.pad_read_on_hits))
+        if #state.field_access_hitboxes > 0 or field_access_trig.calls > 0 then
+            imgui.text(string.format("FieldAcc IsTouchCheck: calls=%d match=%d orig1=%d | last=%s | orig1=%s",
+                field_access_trig.calls, field_access_trig.matches, field_access_trig.orig_true,
+                field_access_trig.last_call, field_access_trig.last_orig_true))
+            imgui.text("FieldAcc LastClick: " .. field_access_trig.last_click)
+        end
 
         imgui.tree_pop()
     end

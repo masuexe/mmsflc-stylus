@@ -1,22 +1,44 @@
 # MMSFLC Stylus (`mmsflc-stylus`)
 
-Restore Nintendo DS stylus / mouse / touch controls for **Mega Man Star Force Legacy Collection** (《流星洛克人 完美合集》) via [REFramework](https://github.com/praydog/REFramework).
+Restore Nintendo DS stylus / mouse / touch controls and context-split PC Mouse & Keyboard keybinds for **Mega Man Star Force Legacy Collection** (《流星洛克人 完美合集》) via [REFramework](https://github.com/praydog/REFramework).
 
-## Features (v0.5)
+## Features (v0.7)
 
-### 1. Battle Custom Screen (SF1 / SF2 / SF3)
+### 1. Dual-Modality Pointer Layer: Physical Mouse + Native Windows Touchscreen
+Both **Mouse** and **Touchscreen** coexist cleanly in one unified pointer pipeline (Buxton 3-State model) — never dropping mouse ergonomics or forcing hover artifacts onto touchscreens:
+- **Auto Coexistence Mode (Default)**:
+  - **Mouse**: Retains hover-to-preview cursor (`State 1 ↔ State 2`), custom stylus crosshair, Right-Click Cancel (`B`), and Middle-Click Card Info (`Y`).
+  - **Touchscreen**: Reads native RE Engine touch (`ace.TouchInputManager` / `ace.cTouchInputInfo.onTouchEvent`) with **zero-hover direct actuation** (`State 0 ↔ State 2`), contact ring feedback only while touching, configurable **Touch Drag Slop** (px), and a **Mouse Promotion Guard** (suppresses Windows synthetic touch-to-mouse `M1` & move events so tapping never double-fires or triggers Battle Mega Buster!).
+- **Selectable Modes**: `Auto (Mouse + Touch)`, `Direct Touch Only (Zero-Hover)`, or `Mouse Only`.
+
+### 2. SF1/SF2 Field Touch Access & SF3 Universal SubScreens / Popups
+- **SF1 & SF2 Field Touch Access (`app.cTouchAccessManager`)**: Click or tap interactive field Wave Holes, Transer/Star Carrier icons, Comps (`PLUG_IN`), and Warps directly on screen.
+- **SF3 Universal SubScreens & Field Popups (`app.rr3.cSubscrnPrmTouch` / `cSubscrn.getTouchResult`)**: Unified Z-order hitbox bridge covering SF3 bottom-screen menus, Hunter-VG popups, tabs, and buttons across `cSubControl`.
+- **SF3 Fingerprint Scanner (`app.rr3.cSubscrnPopFinger`)**: Continuous hold-to-scan support for both Mouse hold and Touch hold.
+- **SF3 10-Key Passcode Keypad (`app.rr3.cSubscrnPopNumkey`)**: Direct tap/click keypad support (`0–9`, `BS`, `OK`) reading live `TenkeyPopup._InputList` bounds with calibrated NDS fallback.
+
+### 3. Context-Split Granular Keybinds with Full Mouse Support (SF1 / SF2 / SF3)
+Separates overloaded Nintendo DS buttons into **3 independent gameplay contexts** (`Battle`, `Field`, `Menu/Custom/Dialog`), with full **Keyboard + Mouse Button** compatibility (`M1` Left, `M2` Right, `M3` Middle, `M4` Side 1, `M5` Side 2, `Wheel Up`, `Wheel Down`) and 2 customizable slots (Primary / Secondary) per action:
+- **Battle (Active Combat)**: Separates **Fire Mega Buster (`B`)**, **Use Battle Card (`A`)**, **Shield / Lock-On (`Y`)**, **Open Custom Screen (`L` / `R`)**, and **Movement** from Menu Confirm/Cancel!
+  - Default **Action MKB** preset: `WASD` Move, `M1` Fire Mega Buster (tap for rapid shot, hold to charge), `M2` Use Battle Card, `Space` / `M4` Shield & Lock-On, `Tab` / `Q` / `E` / `M3` Open Custom Screen, `R` / `M5` Special (`X`), `P` Pause.
+- **Field (Overworld / Wave World)**: Separates **Dash / Run (`LShift`)** from Menu Cancel, with `WASD` Move, `F` / `Enter` Interact & Talk, `Tab` / `C` Menu, `V` / `R` Omega-Xis / Wave Scanner.
+- **Menu / Custom / Dialog / Result**: `WASD` / Arrows Navigate, `Enter` / `F` Confirm, `Backspace` / `M2` Cancel, `Wheel Up` / `Wheel Down` (`Q` / `E`) Page Flip — seamlessly coordinated with Stylus Mouse clicks with zero double-triggering.
+- **Game MKB Conflict Suppression & Anti-Misfire Guard**: Cleanly suppresses the game's built-in MKB ingame bindings while leaving **Gamepad** and the **Collection Launcher / Pause Overlay** 100% untouched. Includes a context-switch anti-misfire guard (e.g., clicking `OK` with `M1` on the Custom Screen won't misfire Mega Buster until `M1` is released).
+- **In-Game Click-to-Rebind & Auto-Save**: Bind any keyboard key or mouse button interactively inside REFramework UI; settings persist to `reframework/data/mmsflc_stylus.json`.
+
+### 4. Battle Custom Screen (SF1 / SF2 / SF3)
 - **Mega Man Star Force 1 (`app.rr1.cCustom`)**: 6 Battle Cards, `OK`, and `CANCEL`
 - **Mega Man Star Force 2 (`app.rr2.cCustom`)**: 6 Battle Cards, `OK`, and `CANCEL`
 - **Mega Man Star Force 3 (`app.rr3.cBattleCustom`)**: Overlapping Battle Cards with Z-order (`mPrio`) hit-testing, `OK`, and Meteor Server
 
-### 2. In-Game Choice Dialogs & Dialogue Windows (SF1 / SF2 / SF3)
+### 5. In-Game Choice Dialogs & Dialogue Windows (SF1 / SF2 / SF3)
 - **Choice Popups (`cMsgSelect` / `SelectionWindow` / `TextWindow`)**: Pixel-accurate hover & click support for battle prompts (e.g., Support Use / Don't Use, Noise Change / Roulette) and story/menu Yes-No / multi-option choice windows across both Main (Top) and Sub (Bottom) screens.
-- **Click Dialogue Box to Advance Text**: Left-click the dialogue box region (`waitKeyFunc_key` / `waitKeyFunc_key_nc`) to advance messages.
+- **Click/Tap Dialogue Box to Advance Text**: Left-click or tap the dialogue box region (`waitKeyFunc_key` / `waitKeyFunc_key_nc`) to advance messages.
 
-### 3. Dynamic Dual-Screen Layout Tracking
+### 6. Dynamic Dual-Screen Layout Tracking
 - Automatically adapts to any resolution, window size, screen layout preset, and custom screen scaling/position via `app.GUIIngameScreen`.
 
-### Controls
+### Stylus Controls (Custom Screen / Choice / Dialog)
 - **Move Pointer**: Hover over cards or choice buttons to move cursor (can be switched to **Click-Only Stylus** mode in the REFramework menu)
 - **Left Click**: Select card / Confirm choice / Click `OK` or `CANCEL` / Advance dialogue
 - **Right Click**: Cancel last selected card / Back (`B`)
@@ -32,15 +54,24 @@ Restore Nintendo DS stylus / mouse / touch controls for **Mega Man Star Force Le
    ```
    <Steam>/steamapps/common/MegaMan StarForce LegacyCollection/reframework/autorun/mmsflc_stylus.lua
    ```
-3. Launch the game. Press `Insert` to open REFramework → `Script Generated UI` → `MMSFLC Stylus` to customize options or toggle the debug hitbox overlay.
+3. Launch the game. Press `Insert` to open REFramework → `Script Generated UI` → `MMSFLC Stylus (v0.7)` to customize keybinds, input modality (Mouse / Touchscreen), presets, or toggle the debug overlay.
+
+## Research & Original NDS Touch Audit
+
+A full clean-room audit of all original Nintendo DS touchscreen interactions across *Mega Man Star Force 1/2/3* (with IL2CPP cross-mapping) is published at:
+- [masuexe/rockmanexe-reverse — `docs/research/starforce/starforce-touch-audit.md`](https://github.com/masuexe/rockmanexe-reverse/blob/main/docs/research/starforce/starforce-touch-audit.md)
 
 ## Roadmap
 
 - [x] Battle Custom Screen card selection (SF1 / SF2 / SF3)
 - [x] In-game choice dialogs & dialogue windows (`app.RRTextManager` / `app.MessageDataPlayer` / `cMsgSelect`)
-- [ ] SubScreen menus / Folder / BrotherBand / Transer / Star Carrier
-- [ ] Field touch interactions & stylus-drag movement
-- [ ] Touch-based minigames
+- [x] Context-split granular keybinds (Battle / Field / Menu) with Mouse Button support (`M1`-`M5`, Wheel) & JSON persistence
+- [x] Dual-modality Pointer Layer (Mouse + Native Windows Touchscreen with Mouse Promotion Guard & Touch Slop)
+- [x] SF1/SF2 Field Touch Access (`app.cTouchAccessManager`)
+- [x] SF3 Universal SubScreens, Field Popups, Fingerprint Hold & 10-Key Numkey (`app.rr3.cSubscrnPrmTouch` / `PopFinger` / `PopNumkey`)
+- [ ] SF1/SF2 SubScreen menus, Title screen & soft keyboards (`cTitle`, `cSubMenu`, `cSubdeck`, `cSubWarrock`, `cShop`, `cInputscrn` / `cSubInput`)
+- [ ] SF1/SF2 Field stylus-drag movement (`SYS_TOUCH_MOVE_FLAG`)
+- [ ] SF1 touch-based minigames (Constellation / Star Carrier, Rodeo, Card Force, Duck Drop, Rescue Wave)
 
 ## License
 
