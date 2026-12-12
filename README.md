@@ -39,6 +39,8 @@ Separates overloaded Nintendo DS buttons into **3 independent gameplay contexts*
 - Automatically adapts to any resolution, window size, screen layout preset, and custom screen scaling/position via `app.GUIIngameScreen`.
 
 ### 7. SF1 story minigames
+With **Show Stylus Pointer / Touch Ring** enabled, the white mouse pointer turns yellow over clickable targets. The touch ring appears only during contact.
+
 - **Taurus** — Click the directional prompt during the rodeo.
 - **Cygnus** — Click the lower rocket panel when ready to launch.
 - **Lyra** — Click the arrow or its key label in time with the music.

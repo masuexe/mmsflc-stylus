@@ -600,6 +600,8 @@ local state = {
     last_custom_frame = -100,
     last_choice_frame = -100,
     last_dialog_frame = -100,
+    last_minigame_frame = -100,
+    minigame_hit = false,
     frame_count = 0,
 
     -- Mouse state (window pixels)
@@ -3747,13 +3749,22 @@ install_hook("app.cIngameInputBase", "success",
 -- SF1 story minigames. Only translate clicks while the game is checking
 -- its own prompt. Keep the original timing, scoring and pad handling.
 do
-    local function on_prompt(type_name, method, hit_test)
+    local function track_pointer(hit)
+        -- Music checks multiple prompts in one tick. Keep any matching target.
+        if state.last_minigame_frame ~= state.frame_count then state.minigame_hit = false end
+        state.last_minigame_frame = state.frame_count
+        if hit then state.minigame_hit = true end
+    end
+
+    local function on_prompt(type_name, method, hit_test, is_active)
         install_hook(type_name, method, function(args)
-            if not cfg.enabled or not state.pending_lclick then return end
+            if not cfg.enabled or not (cfg.show_custom_cursor or state.pending_lclick) then return end
+            local game = sdk.to_managed_object(args[2])
+            if is_active and not is_active(game) then return end
             local _, inside, _, _, x, y = get_screen_mouse_coords(0)
-            if not inside then return end
-            local key = hit_test(sdk.to_managed_object(args[2]), x, y)
-            if key then
+            local key = inside and hit_test(game, x, y)
+            track_pointer(key)
+            if key and state.pending_lclick then
                 state.pending_lclick = false
                 inject_dialog_key(key, nil)
             end
@@ -3782,16 +3793,15 @@ do
     end)
 
     -- Duck Drop stacks the panels. Only the lower (main) panel fires the rocket.
-    on_prompt("app.rr1.cAhiruOtosiGame", "moveShotWait", function(game)
-        if safe_field(game, "mRno0") == 5 then return KEY_X end
+    on_prompt("app.rr1.cAhiruOtosiGame", "moveShotWait", function() return KEY_X end, function(game)
+        return safe_field(game, "mRno0") == 5
     end)
 
     -- Gemini's sonar and its key prompt sit above Mega Man on the field.
-    on_prompt("app.rr1.cRescueDenpaGame", "checkSearch", function(game, x, y)
-        if safe_field(game, "isShowSonerIcon") and safe_field(game, "isShowIcon")
-            and math.abs(x - 128) <= 16 and math.abs(y - 49) <= 13 then
-            return KEY_Y
-        end
+    on_prompt("app.rr1.cRescueDenpaGame", "checkSearch", function(_, x, y)
+        if math.abs(x - 128) <= 16 and math.abs(y - 49) <= 13 then return KEY_Y end
+    end, function(game)
+        return safe_field(game, "isShowSonerIcon") and safe_field(game, "isShowIcon")
     end)
 
     -- Constellations share 13 panels. Unused panels overlap the middle of the board.
@@ -3841,6 +3851,17 @@ do
         return false
     end
 
+    local function star_target(gui, x, y)
+        if x >= 181 and x <= 249 then
+            if math.abs(y - 40) <= 16 then return KEY_B end
+            if math.abs(y - 96) <= 16 then return KEY_Y end
+            if math.abs(y - 152) <= 16 then return KEY_START end
+        else
+            local index = star_at(gui, x, y)
+            if index then return KEY_A, index end
+        end
+    end
+
     -- A tap selects one end. Releasing a drag on a different star selects the other.
     -- Let the game handle duplicates, undo, validation and all button transitions.
     local drag_star
@@ -3850,33 +3871,28 @@ do
             return
         end
         local click = state.pending_lclick
-        if not click and (not drag_star or pointer.down) then return end
+        local releasing = drag_star ~= nil and not pointer.down
+        if not click and not releasing and not cfg.show_custom_cursor then return end
         local origin = drag_star
-        drag_star = nil
-        local _, inside, _, _, x, y = get_screen_mouse_coords(0)
-        if not inside then return end
+        if click or releasing then drag_star = nil end
         local game = sdk.to_managed_object(args[2])
         local mode = safe_field(safe_field(game, "mParam"), "mRno0")
         if mode ~= 0 and mode ~= 1 then return end
         local gui = safe_field(game, "mConstellationMiniGameGUI")
         if not gui then return end
-        local key
-        if click and x >= 181 and x <= 249 then
-            if math.abs(y - 40) <= 16 then key = KEY_B
-            elseif math.abs(y - 96) <= 16 then key = KEY_Y
-            elseif math.abs(y - 152) <= 16 then key = KEY_START end
-        else
-            local index = star_at(gui, x, y)
-            if not index then return end
-            if not click and (mode ~= 1 or index == origin or safe_field(gui, "startIndex") ~= origin) then return end
+        local _, inside, _, _, x, y = get_screen_mouse_coords(0)
+        local key, index
+        if inside then key, index = star_target(gui, x, y) end
+        track_pointer(key)
+        if not key then return end
+        if not click and (not releasing or not index or mode ~= 1
+            or index == origin or safe_field(gui, "startIndex") ~= origin) then return end
+        if index then
             if not move_to_star(gui, index) then return end
             if click and pointer.down and mode == 0 then drag_star = index end
-            key = KEY_A
         end
-        if key then
-            state.pending_lclick = false
-            inject_dialog_key(key, nil)
-        end
+        state.pending_lclick = false
+        inject_dialog_key(key, nil)
     end, function(retval) return retval end)
 end
 
@@ -4419,7 +4435,9 @@ re.on_frame(function()
         end
     end
 
+    local minigame_active = (state.frame_count - state.last_minigame_frame) <= 3
     local has_interactive_ui = state.in_custom_select
+        or minigame_active
         or state.in_choice_dialog
         or state.in_dialog_wait
         or state.rr3_subscrn_active
@@ -4429,6 +4447,7 @@ re.on_frame(function()
 
     if cfg.show_custom_cursor and has_interactive_ui and not reframework:is_drawing_ui() then
         local is_over_target = (state.hovered_id ~= nil)
+            or (minigame_active and state.minigame_hit)
             or (state.hovered_choice_label ~= nil)
             or (state.rr3_touch_hit ~= nil)
             or (rr3_numkey_state.hit ~= nil)
