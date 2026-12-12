@@ -3744,6 +3744,142 @@ install_hook("app.cIngameInputBase", "success",
     end
 )
 
+-- SF1 story minigames. Only translate clicks while the game is checking
+-- its own prompt. Keep the original timing, scoring and pad handling.
+do
+    local function on_prompt(type_name, method, hit_test)
+        install_hook(type_name, method, function(args)
+            if not cfg.enabled or not state.pending_lclick then return end
+            local _, inside, _, _, x, y = get_screen_mouse_coords(0)
+            if not inside then return end
+            local key = hit_test(sdk.to_managed_object(args[2]), x, y)
+            if key then
+                state.pending_lclick = false
+                inject_dialog_key(key, nil)
+            end
+        end, function(retval) return retval end)
+    end
+
+    -- Rodeo positions in main-panel DS coordinates, indexed by mDir.
+    local prompts = {[0] = {196, 83}, {128, 29}, {61, 86}, {127, 144}}
+    on_prompt("app.rr1.cGameIcon00", "checkKEY", function(icon, x, y)
+        local center = prompts[safe_field(icon, "mDir")]
+        if center and math.abs(x - center[1]) <= 22 and math.abs(y - center[2]) <= 22 then
+            return safe_field(icon, "mKeyType")
+        end
+    end)
+
+    -- Music checks each arrow separately. Include the key labels next to them.
+    on_prompt("app.rr1.cGameIcon01", "chkTouch", function(icon, x, y)
+        local index = safe_field(safe_field(icon, "mGameIcon01Work"), "mSeqNo")
+        local positions = safe_field(icon, "touchPosTbl")
+        if not positions or not index or index < 0 or index >= 4 then return end
+        local target = positions[index]
+        local cx, cy = safe_field(target, "PosX"), safe_field(target, "PosY")
+        if cx and cy and math.abs(x - cx) <= 28 and math.abs(y - cy) < 18 then
+            return safe_field(target, "Key")
+        end
+    end)
+
+    -- Duck Drop stacks the panels. Only the lower (main) panel fires the rocket.
+    on_prompt("app.rr1.cAhiruOtosiGame", "moveShotWait", function(game)
+        if safe_field(game, "mRno0") == 5 then return KEY_X end
+    end)
+
+    -- Gemini's sonar and its key prompt sit above Mega Man on the field.
+    on_prompt("app.rr1.cRescueDenpaGame", "checkSearch", function(game, x, y)
+        if safe_field(game, "isShowSonerIcon") and safe_field(game, "isShowIcon")
+            and math.abs(x - 128) <= 16 and math.abs(y - 49) <= 13 then
+            return KEY_Y
+        end
+    end)
+
+    -- Constellations share 13 panels. Unused panels overlap the middle of the board.
+    local function star_at(gui, x, y)
+        local panels = safe_field(gui, "starPanel")
+        local nearest, best = nil, 12 * 12
+        for i = 0, (safe_call(panels, "get_Length") or 0) - 1 do
+            local panel = panels[i]
+            if safe_call(panel, "get_Visible") then
+                local gx, gy = read_vec(safe_call(panel, "get_GlobalPosition"))
+                if gx and gy then
+                    local dx, dy = x - gx * NDS_W / BASE_SCREEN_W, y - gy * NDS_H / BASE_SCREEN_H
+                    local dist = dx * dx + dy * dy
+                    if dist <= best then nearest, best = i, dist end
+                end
+            end
+        end
+        return nearest
+    end
+
+    -- Writing cursor directly leaves the old highlight and line endpoint in place.
+    -- Find a shortest path on this board, then let CursorMove update both.
+    local directions = {Up = KEY_UP, Down = KEY_DOWN, Left = KEY_LEFT, Right = KEY_RIGHT}
+    local function move_to_star(gui, target)
+        local cursor = safe_field(gui, "cursor")
+        if cursor == target then return true end
+        local moves = safe_field(gui, "cursorMoveDataList")
+        local count = safe_call(moves, "get_Length") or 0
+        if not cursor or cursor < 0 or cursor >= count or target >= count then return false end
+        local queue, paths = {cursor}, {[cursor] = {}}
+        for _, from in ipairs(queue) do
+            local neighbors = moves[from]
+            for dir, key in pairs(directions) do
+                local to = safe_field(neighbors, dir)
+                if to and to >= 0 and to < count and not paths[to] then
+                    local path = {table.unpack(paths[from])}
+                    path[#path + 1] = key
+                    if to == target then
+                        for _, step in ipairs(path) do safe_call(gui, "CursorMove", step) end
+                        return safe_field(gui, "cursor") == target
+                    end
+                    paths[to] = path
+                    queue[#queue + 1] = to
+                end
+            end
+        end
+        return false
+    end
+
+    -- A tap selects one end. Releasing a drag on a different star selects the other.
+    -- Let the game handle duplicates, undo, validation and all button transitions.
+    local drag_star
+    install_hook("app.rr1.cStarGame", "move", function(args)
+        if not cfg.enabled or state.clicks_blocked_by_ui or rebind.active then
+            drag_star = nil
+            return
+        end
+        local click = state.pending_lclick
+        if not click and (not drag_star or pointer.down) then return end
+        local origin = drag_star
+        drag_star = nil
+        local _, inside, _, _, x, y = get_screen_mouse_coords(0)
+        if not inside then return end
+        local game = sdk.to_managed_object(args[2])
+        local mode = safe_field(safe_field(game, "mParam"), "mRno0")
+        if mode ~= 0 and mode ~= 1 then return end
+        local gui = safe_field(game, "mConstellationMiniGameGUI")
+        if not gui then return end
+        local key
+        if click and x >= 181 and x <= 249 then
+            if math.abs(y - 40) <= 16 then key = KEY_B
+            elseif math.abs(y - 96) <= 16 then key = KEY_Y
+            elseif math.abs(y - 152) <= 16 then key = KEY_START end
+        else
+            local index = star_at(gui, x, y)
+            if not index then return end
+            if not click and (mode ~= 1 or index == origin or safe_field(gui, "startIndex") ~= origin) then return end
+            if not move_to_star(gui, index) then return end
+            if click and pointer.down and mode == 0 then drag_star = index end
+            key = KEY_A
+        end
+        if key then
+            state.pending_lclick = false
+            inject_dialog_key(key, nil)
+        end
+    end, function(retval) return retval end)
+end
+
 -- Hardware-level DS pad injection: makePad(UInt16) is called by BOTH cPad.read() and cPad.read(UInt16)!
 install_hook("app.cPad", "makePad",
     function(args)

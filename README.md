@@ -38,6 +38,13 @@ Separates overloaded Nintendo DS buttons into **3 independent gameplay contexts*
 ### 6. Dynamic Dual-Screen Layout Tracking
 - Automatically adapts to any resolution, window size, screen layout preset, and custom screen scaling/position via `app.GUIIngameScreen`.
 
+### 7. SF1 story minigames
+- **Taurus** — Click the directional prompt during the rodeo.
+- **Cygnus** — Click the lower rocket panel when ready to launch.
+- **Lyra** — Click the arrow or its key label in time with the music.
+- **Gemini** — Click the radar above Mega Man or the key prompt below it to scan with the Rescue Sonar.
+- **Final stage** — Click a visible star, then a second star to connect them. You can also hold and drag from one star to another. Use two clicks if a fast drag only selects the endpoint. Click **Cancel**, **Restart** or **OK** on the right to exit, clear the board or check the pattern.
+
 ### Stylus Controls (Custom Screen / Choice / Dialog)
 - **Move Pointer**: Hover over cards or choice buttons to move cursor (can be switched to **Click-Only Stylus** mode in the REFramework menu)
 - **Left Click**: Select card / Confirm choice / Click `OK` or `CANCEL` / Advance dialogue
@@ -56,6 +63,16 @@ Separates overloaded Nintendo DS buttons into **3 independent gameplay contexts*
    ```
 3. Launch the game. Press `Insert` to open REFramework → `Script Generated UI` → `MMSFLC Stylus (v0.7)` to customize keybinds, input modality (Mouse / Touchscreen), presets, or toggle the debug overlay.
 
+### Optional SF1 story testing
+
+The [SF1 Minigame QA script](tools/sf1_minigame_qa.lua) changes story flags, character form, location and, for Gemini, the Rescue Sonar inventory. **Use a backed-up test save. The game can autosave these changes.**
+
+1. Copy `tools/sf1_minigame_qa.lua` to the game's `reframework/autorun/` folder. Launch SF1 and stand still in the field.
+2. Press `Insert`, expand **Script Generated UI → SF1 Minigame QA**, choose a destination, then close the overlay with `Insert` to warp.
+3. For **Lyra / Music** or **Final / Stars**, reopen the same menu after arriving. Select **Start Music** or **Start Stars** and close the overlay to begin.
+
+**Stop monitoring** hides the test readout. It does not restore the save. Remove the QA script from the game's autorun folder when finished testing.
+
 ## Research & Original NDS Touch Audit
 
 A full clean-room audit of all original Nintendo DS touchscreen interactions across *Mega Man Star Force 1/2/3* (with IL2CPP cross-mapping) is published at:
@@ -71,7 +88,8 @@ A full clean-room audit of all original Nintendo DS touchscreen interactions acr
 - [x] SF3 Universal SubScreens, Field Popups, Fingerprint Hold & 10-Key Numkey (`app.rr3.cSubscrnPrmTouch` / `PopFinger` / `PopNumkey`)
 - [ ] SF1/SF2 SubScreen menus, Title screen & soft keyboards (`cTitle`, `cSubMenu`, `cSubdeck`, `cSubWarrock`, `cShop`, `cInputscrn` / `cSubInput`)
 - [ ] SF1/SF2 Field stylus-drag movement (`SYS_TOUCH_MOVE_FLAG`)
-- [ ] SF1 touch-based minigames (Constellation / Star Carrier, Rodeo, Card Force, Duck Drop, Rescue Wave)
+- [x] SF1 story minigame controls (Rodeo, Duck Drop, Music, Rescue Wave, Constellation)
+- [ ] Review remaining Star Carrier and Card Force interactions
 
 ## License
 
