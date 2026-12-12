@@ -47,6 +47,14 @@ With **Show Stylus Pointer / Touch Ring** enabled, the white mouse pointer turns
 - **Gemini** — Click the radar above Mega Man or the key prompt below it to scan with the Rescue Sonar.
 - **Final stage** — Click a visible star, then a second star to connect them. You can also hold and drag from one star to another. Use two clicks if a fast drag only selects the endpoint. Click **Cancel**, **Restart** or **OK** on the right to exit, clear the board or check the pattern.
 
+### 8. SF2 menus and stone monuments
+
+- **Star Carrier** — Tap the icon in the field, then tap a tile on the main menu. The game still checks which tiles are unlocked.
+- **Items** — Tap an entry, a side arrow to scroll, or a tab to switch between Material Waves, Sub Cards and Key Items. Tap Exit or right-click to go back.
+- **Stone monuments** — Select a grid on the four-grid screen. Tap two dots to draw a line, or hold the first dot and release on the second. The timed puzzle uses one larger grid. The pointer turns yellow over targets when **Show Stylus Pointer / Touch Ring** is enabled. If a quick drag only registers one dot, use two taps.
+- **Four-grid controls** — Tap Cancel or right-click to return to grid selection after drawing. Once all four grids have strokes, tap OK from grid selection to submit. Reset clears only the selected grid. Tap Cancel again from grid selection to leave the puzzle.
+- **Timed puzzle** — Tap Reset to clear your lines or OK to submit directly.
+
 ### Stylus Controls (Custom Screen / Choice / Dialog)
 - **Move Pointer**: Hover over cards or choice buttons to move cursor (can be switched to **Click-Only Stylus** mode in the REFramework menu)
 - **Left Click**: Select card / Confirm choice / Click `OK` or `CANCEL` / Advance dialogue
@@ -75,6 +83,16 @@ The [SF1 Minigame QA script](tools/sf1_minigame_qa.lua) changes story flags, cha
 
 **Stop monitoring** hides the test readout. It does not restore the save. Remove the QA script from the game's autorun folder when finished testing.
 
+### Optional SF2 story testing
+
+The [SF2 Monument QA script](tools/sf2_monument_qa.lua) opens the game's puzzle screens directly without editing story flags. **Use a backed-up test save. The game can autosave.**
+
+1. Copy `tools/sf2_monument_qa.lua` to the game's `reframework/autorun/` folder. Launch SF2 and stand still in the field with the menu closed.
+2. Press `Insert`, expand **Script Generated UI → SF2 Monument QA**, select **Denpa / Four grids** or **Fire / Timed grid**, then close the overlay with `Insert`.
+3. Starting Fire outside its story event can leave the main screen black after the puzzle ends. Open **Denpa / Four grids** from the same panel and tap Cancel to restore the field display.
+
+Remove the QA script from the game's autorun folder when finished testing.
+
 ## Research & Original NDS Touch Audit
 
 A full clean-room audit of all original Nintendo DS touchscreen interactions across *Mega Man Star Force 1/2/3* (with IL2CPP cross-mapping) is published at:
@@ -88,7 +106,8 @@ A full clean-room audit of all original Nintendo DS touchscreen interactions acr
 - [x] Dual-modality Pointer Layer (Mouse + Native Windows Touchscreen with Mouse Promotion Guard & Touch Slop)
 - [x] SF1/SF2 Field Touch Access (`app.cTouchAccessManager`)
 - [x] SF3 Universal SubScreens, Field Popups, Fingerprint Hold & 10-Key Numkey (`app.rr3.cSubscrnPrmTouch` / `PopFinger` / `PopNumkey`)
-- [ ] SF1/SF2 SubScreen menus, Title screen & soft keyboards (`cTitle`, `cSubMenu`, `cSubdeck`, `cSubWarrock`, `cShop`, `cInputscrn` / `cSubInput`)
+- [x] SF2 main menu, Items tabs and stone monument puzzles
+- [ ] Remaining SF1/SF2 SubScreen menus, Title screen & soft keyboards (`cTitle`, `cSubMenu`, `cSubdeck`, `cSubWarrock`, `cShop`, `cInputscrn` / `cSubInput`)
 - [ ] SF1/SF2 Field stylus-drag movement (`SYS_TOUCH_MOVE_FLAG`)
 - [x] SF1 story minigame controls (Rodeo, Duck Drop, Music, Rescue Wave, Constellation)
 - [ ] Review remaining Star Carrier and Card Force interactions

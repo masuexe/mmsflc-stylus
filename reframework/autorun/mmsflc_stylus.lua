@@ -8,6 +8,7 @@
 --   4. SF1/SF2 Field Touch Access (app.cTouchAccessManager: Wave Holes / Comps / Antennas / Warps)
 --   5. SF3 Universal SubScreens & Popups (app.rr3.cSubscrnPrmTouch / PopFinger / PopNumkey)
 --   6. Context-Split Granular Keybinds (Battle / Field / Menu) with full Mouse Button support (M1-M5, Wheel)
+--   7. SF1 story minigames and SF2 main menu, items and stone monument puzzles
 
 local MOD_NAME = "MMSFLC Stylus (v0.7)"
 local CONFIG_PATH = "mmsflc_stylus.json"
@@ -719,6 +720,10 @@ local field_access_trig = {
     last_call = "none",
     last_orig_true = "none",
 }
+do
+    local launcher = sdk.find_type_definition("app.Launcher")
+    field_access_trig.get_game_type = launcher and launcher:get_method("getGameType")
+end
 
 -- SF3 Numkey & Fingerprint Popup Hitboxes Snapshot + Diagnostics
 local rr3_numkey_state = {
@@ -1473,6 +1478,9 @@ local function compute_custom_pad_mask()
             stylus_owns_m2 = cfg.right_click_cancel
         elseif state.in_dialog_wait and cfg.enable_dialog_advance then
             stylus_owns_m1 = true
+        elseif (state.frame_count - state.last_minigame_frame) <= 2 and state.minigame_hit then
+            stylus_owns_m1 = true
+            stylus_owns_m2 = cfg.right_click_cancel
         elseif cfg.enable_rr3_subscreen_touch and (state.rr3_touch_hit ~= nil or finger_active or numkey_active) then
             stylus_owns_m1 = true
         end
@@ -2991,6 +2999,23 @@ local function poll_field_touch_access_passive()
         end
     end
 
+    -- SF2 can show the Star Carrier in free roam with an empty access list.
+    -- Defer to native targets and let the game handle its normal menu shortcut.
+    if not hit_box and in_scr and not state.in_choice_dialog and not state.in_dialog_wait
+        and safe_field(game, "mRno1") == 14 and field_access_trig.get_game_type then
+        local x, y, w, h = nds_rect_to_window(eng, 3, 5, 18, 24)
+        if x and point_in_rect(pointer.x, pointer.y, x, y, w, h) then
+            local ok, kind = pcall(function() return field_access_trig.get_game_type:call(nil) end)
+            if ok and kind == 2 and safe_call(safe_field(gsys, "Ex_cScript"), "checkEventExec") == false then
+                table.insert(boxes, {label = "Star Carrier", x = x, y = y, w = w, h = h, hit = true})
+                if state.pending_lclick and not state.clicks_blocked_by_ui and not rebind.active then
+                    state.pending_lclick = false
+                    inject_dialog_key(KEY_X, nil)
+                end
+            end
+        end
+    end
+
     state.field_access_hitboxes = boxes
     if #boxes > 0 then
         state.last_field_access_frame = state.frame_count
@@ -3746,8 +3771,8 @@ install_hook("app.cIngameInputBase", "success",
     end
 )
 
--- SF1 story minigames. Only translate clicks while the game is checking
--- its own prompt. Keep the original timing, scoring and pad handling.
+-- SF1 story minigames and SF2 touch screens. Keep the game's own timing,
+-- scoring and pad handling.
 do
     local function track_pointer(hit)
         -- Music checks multiple prompts in one tick. Keep any matching target.
@@ -3894,6 +3919,238 @@ do
         state.pending_lclick = false
         inject_dialog_key(key, nil)
     end, function(retval) return retval end)
+
+    local function install_sf2_screens()
+        -- SF2 main menu. The displayed order is the inverse of cSubMenu._MenuTbl.
+        local menu_ids = {0, 1, 8, 4, 2, 3, 5, 6, 7}
+        local function menu_target(x, y)
+            if math.abs(x - 214) <= 24 and math.abs(y - 176) <= 7 then return KEY_B end
+            local col, row = math.floor((x - 60) / 64), math.floor((y - 23) / 46)
+            if col < 0 or col > 2 or row < 0 or row > 2 then return end
+            if math.abs(x - 92 - 64 * col) > 27 or math.abs(y - 46 - 46 * row) > 19 then return end
+            local index = row * 3 + col
+            return KEY_A, menu_ids[index + 1], index
+        end
+
+        -- Deliver a trigger to this subscreen only, after its pad state has been sampled.
+        local function press_key(screen, key)
+            local pad = safe_field(screen, "member")
+            local trg = safe_field(pad, "mKeyTrg")
+            if trg and safe_set_field(pad, "mKeyTrg", trg | key) then
+                safe_set_field(pad, "mKeyOn", (safe_field(pad, "mKeyOn") or 0) | key)
+                safe_set_field(pad, "mKeyRep", (safe_field(pad, "mKeyRep") or 0) | key)
+                state.injected_count = state.injected_count + 1
+            end
+        end
+
+        local function active_screen(args)
+            if not cfg.enabled or state.clicks_blocked_by_ui or rebind.active then return end
+            local screen = sdk.to_managed_object(args[2])
+            local flags = safe_field(safe_field(screen, "member"), "mTutorialFlg")
+            if flags and (flags & 1) == 0 then return screen end
+        end
+
+        local function cancel_screen(screen, inside)
+            if inside and state.pending_rclick and cfg.right_click_cancel then
+                state.pending_rclick = false
+                press_key(screen, KEY_B)
+                return true
+            end
+        end
+
+        install_hook("app.rr2.cSubMenu", "move_move", function(args)
+            local screen = active_screen(args)
+            if not screen then return end
+            local _, inside, _, _, x, y = get_screen_mouse_coords(0)
+            local key, id, index
+            if inside then key, id, index = menu_target(x, y) end
+            track_pointer(key)
+            if cancel_screen(screen, inside) or not key then return end
+            if id and (state.pending_lclick or should_hover_move_cursor()) then
+                local history = safe_field(safe_field(screen, "mMember"), "mHistry")
+                if safe_field(history, "SelNo") ~= id then
+                    if not safe_set_field(history, "SelNo", id) then return end
+                    safe_call(safe_field(screen, "_MainMenu"), "setSelectedIndex", index)
+                end
+            end
+            if state.pending_lclick then
+                state.pending_lclick = false
+                press_key(screen, key)
+            end
+        end, function(retval) return retval end)
+
+        -- Each tab has its own scroll offset and layout, in 256 x 192 screen space.
+        local item_tabs = {
+            [0] = {name = "Material", left = 132, top = 41, cols = 1, rows = 4, arrow = 238, up = 51, down = 111},
+            [1] = {name = "SubCard", left = 5, top = 46, cols = 2, rows = 3, arrow = 243, up = 52, down = 107},
+            [2] = {name = "KeyItem", left = 5, top = 34, cols = 2, rows = 4, arrow = 243, up = 41, down = 106},
+        }
+
+        local function item_target(x, y, tab, layout, first, count)
+            if tab ~= 0 and x >= 9 and x <= 53 and math.abs(y - 25) <= 8 then return KEY_LEFT end
+            if tab ~= 2 and x >= 199 and x <= 247 and math.abs(y - (tab == 0 and 20 or 25)) <= 8 then
+                return KEY_RIGHT
+            end
+            if math.abs(x - layout.arrow) <= 8 then
+                if math.abs(y - layout.up) <= 9 then return KEY_L end
+                if math.abs(y - layout.down) <= 9 then return KEY_R end
+            end
+            if math.abs(x - 95) <= 24 and math.abs(y - 123) <= 7 then return KEY_B end
+            local row = math.floor((y - layout.top) / 20)
+            if row < 0 or row >= layout.rows or x < layout.left or x >= layout.arrow - 12 then return end
+            local col = (layout.cols == 2 and x >= 118) and 1 or 0
+            local index = first + row * layout.cols + col
+            if index < count then return KEY_A, index end
+        end
+
+        -- Only the idle item handlers accept these keys. Dialogs keep their own input.
+        local function item_controls(args)
+            local screen = active_screen(args)
+            if not screen then return end
+            local page = safe_field(screen, "mMember")
+            local tab = safe_field(page, "mScreenNo")
+            local layout = item_tabs[tab]
+            if not layout then return end
+            local history = safe_field(page, "mHistry")
+            local first = safe_field(history, layout.name .. "TopNo")
+            local count = safe_field(page, "m" .. layout.name .. "Num")
+            if not first or not count then return end
+            local _, inside, _, _, x, y = get_screen_mouse_coords(0)
+            local key, index
+            if inside then key, index = item_target(x, y, tab, layout, first, count) end
+            track_pointer(key)
+            if cancel_screen(screen, inside) or not key then return end
+            local selection = layout.name .. "SelNo"
+            -- A horizontal key switches tabs only from the outer column.
+            if state.pending_lclick and layout.cols == 2 and (key == KEY_LEFT or key == KEY_RIGHT) and count > 0 then
+                local current = safe_field(history, selection) or first
+                index = current - current % 2 + (key == KEY_RIGHT and 1 or 0)
+                if index >= count then index = current end
+            end
+            if index and (state.pending_lclick or should_hover_move_cursor()) then
+                if not safe_set_field(history, selection, index) then return end
+            end
+            if state.pending_lclick then
+                state.pending_lclick = false
+                press_key(screen, key)
+            end
+        end
+        for _, method in ipairs({"moveSubCard", "moveMaterial", "moveKeyItem"}) do
+            install_hook("app.rr2.cSubItem", method, item_controls, function(retval) return retval end)
+        end
+
+        -- SF2 stone monuments. DENPA has four small character grids, ERAND has
+        -- one larger timed grid. Coordinates are in the main screen's DS space.
+        local function stone_target(x, y, denpa, selecting, current)
+            local slot, dx, dy, spacing
+            if denpa then
+                if math.abs(y - 101) <= 10 then
+                    if math.abs(x - 47) <= 37 then return KEY_START end
+                    if math.abs(x - 128) <= 37 then return KEY_SELECT end
+                    if math.abs(x - 208) <= 37 then return KEY_B end
+                end
+                slot = math.floor((x - 35) / 61.2 + 0.5)
+                if slot < 0 or slot > 3 or (not selecting and slot ~= current) then return end
+                dx, dy, spacing = x - 35 - 61.2 * slot, y - 44, 21.5
+            else
+                if math.abs(x - 210) <= 37 then
+                    if math.abs(y - 21) <= 10 then return KEY_SELECT end
+                    if math.abs(y - 47) <= 10 then return KEY_START end
+                end
+                slot, dx, dy, spacing = 0, x - 127, y - 123, 27
+            end
+            if math.abs(dx) > spacing + 7 or math.abs(dy) > spacing + 7 then return end
+            local col = math.floor(dx / spacing + 1.5)
+            local row = math.floor(dy / spacing + 1.5)
+            return KEY_A, slot, row * 3 + col
+        end
+
+        local function stone_cursor(screen, gui, kind, slot, index)
+            local col, row = index % 3, index // 3
+            if not safe_set_field(screen, "cursorLR", col)
+                or not safe_set_field(screen, "cursorUD", row) then return false end
+            -- The GUI takes the row first. Preview the same segment as D-pad movement.
+            safe_call(gui, "setSelectedIndex", row, col, kind, slot)
+            if safe_field(screen, "isStart") == false then
+                safe_call(gui, "setEndPoint", safe_field(screen, "startPoint"), index, kind, slot)
+            end
+            return true
+        end
+
+        local stroke
+        local function stone_controls(args)
+            if not cfg.enabled or state.clicks_blocked_by_ui or rebind.active then
+                stroke = nil
+                return
+            end
+            local screen = sdk.to_managed_object(args[2])
+            local params = safe_field(screen, "mMember")
+            local gui = safe_field(screen, "monument")
+            local mode = safe_field(params, "mRno0")
+            local kind = safe_field(screen, "gameType")
+            local denpa = kind == 1
+            local selecting = denpa and mode == 1
+            local waiting = mode == (denpa and 3 or 4)
+            if not gui or (not waiting and not selecting and mode ~= (denpa and 2 or 3)) then
+                stroke = nil
+                return
+            end
+            local _, inside, _, _, x, y = get_screen_mouse_coords(0)
+            local key, slot, index
+            local current = safe_field(params, "mCurNo")
+            if inside then key, slot, index = stone_target(x, y, denpa, selecting, current) end
+            track_pointer(key)
+
+            -- Keep the release point even if the game is still pausing after
+            -- the first tap. Moving the pointer afterwards must not change it.
+            if stroke and (selecting or stroke.kind ~= kind or (denpa and current ~= stroke.slot)) then
+                stroke = nil
+            end
+            if stroke and not pointer.down and not stroke.finish then
+                if slot == stroke.slot and index ~= stroke.index then
+                    stroke.finish = index
+                else
+                    stroke = nil
+                end
+            end
+            if waiting then return end
+            if denpa and cancel_screen(screen, inside) then
+                stroke = nil
+                return
+            end
+            local click = state.pending_lclick
+            if click then stroke = nil end
+            if stroke and stroke.finish then
+                local line = stroke
+                stroke = nil
+                if safe_field(screen, "isStart") == false and safe_field(screen, "startPoint") == line.index
+                    and stone_cursor(screen, gui, kind, line.slot, line.finish) then
+                    press_key(screen, KEY_A)
+                end
+                return
+            end
+            if not key then return end
+            if slot and (click or (stroke and pointer.moved) or should_hover_move_cursor()) then
+                if selecting then
+                    if not safe_set_field(params, "mCurNo", slot) then return end
+                    safe_call(gui, "setKeywordSelected", slot)
+                elseif not stone_cursor(screen, gui, kind, slot, index) then
+                    return
+                end
+            end
+            if click then
+                if not selecting and slot and pointer.down and safe_field(screen, "isStart") then
+                    stroke = {kind = kind, slot = slot, index = index}
+                end
+                state.pending_lclick = false
+                press_key(screen, key)
+            end
+        end
+        for _, method in ipairs({"moveDenpa", "moveErand"}) do
+            install_hook("app.rr2.cErandGameScrn", method, stone_controls, function(retval) return retval end)
+        end
+    end
+    install_sf2_screens()
 end
 
 -- Hardware-level DS pad injection: makePad(UInt16) is called by BOTH cPad.read() and cPad.read(UInt16)!
