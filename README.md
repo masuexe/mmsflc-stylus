@@ -50,7 +50,8 @@ With **Show Stylus Pointer / Touch Ring** enabled, the white mouse pointer turns
 ### 8. SF2 menus and stone monuments
 
 - **Star Carrier** — Tap the icon in the field, then tap a tile on the main menu. The game still checks which tiles are unlocked.
-- **Items** — Roll the mouse wheel over the list to scroll one row at a time, drag the scrollbar on the right, or tap its arrows to page through items. Tap an entry to select it or a tab to switch between Material Waves, Sub Cards and Key Items. Tap Exit or right-click to go back.
+- **Scrolling** — Roll the wheel over a list to move one row per notch, drag its scrollbar to jump through the list, or tap the arrows to move a page. This works in Items, the Card Library, Mail, folder preview, folder editing, the Card Box, Abilities and defeat records. In Abilities, each column scrolls independently. Outside a list, the wheel keeps its normal bindings.
+- **Items** — Tap an entry to select it or a tab to switch between Material Waves, Sub Cards and Key Items. Tap Exit or right-click to go back.
 - **Stone monuments** — Select a grid on the four-grid screen. Tap two dots to draw a line, or hold the first dot and release on the second. The timed puzzle uses one larger grid. The pointer turns yellow over targets when **Show Stylus Pointer / Touch Ring** is enabled. If a quick drag only registers one dot, use two taps.
 - **Four-grid controls** — Tap Cancel or right-click to return to grid selection after drawing. Once all four grids have strokes, tap OK from grid selection to submit. Reset clears only the selected grid. Tap Cancel again from grid selection to leave the puzzle.
 - **Timed puzzle** — Tap Reset to clear your lines or OK to submit directly.

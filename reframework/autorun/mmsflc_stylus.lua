@@ -593,6 +593,8 @@ local fn_main_view      = td_scene_mgr and td_scene_mgr:get_method("get_MainView
 -- Runtime State
 -- ============================================================================
 local state = {
+    focused = false,
+    resume_frame = 0,
     active_game = "None",       -- "RR1" | "RR2" | "RR3" | "None"
     active_mode = "None",       -- "Custom" | "Choice" | "Dialog" | "None"
     in_custom_select = false,
@@ -800,7 +802,7 @@ local kb_state = {
     },
     locked = {},                -- [key_id] = true while waiting for release after context switch
     last_wheel_delta = 0.0,
-    item_steps = 0,
+    scroll_steps = 0,
 }
 
 -- Interactive Click-to-Rebind State Machine
@@ -1217,7 +1219,7 @@ local function poll_unified_mkb_and_mouse()
     end
 
     -- Interactive Click-to-Rebind State Machine
-    if rebind.active then
+    if state.focused and rebind.active then
         if rebind.stage == "WAIT_RELEASE" then
             -- Wait until initial M1 click (and any held button) is released, plus 2 frames minimum
             local any_held = down_l or down_r or down_m
@@ -1433,7 +1435,7 @@ local function update_context_state()
 end
 
 local function compute_custom_pad_mask()
-    if not cfg.enabled or not cfg.enable_custom_keybinds then
+    if not state.focused or not cfg.enabled or not cfg.enable_custom_keybinds then
         ctx.last_custom_mask = 0
         return 0
     end
@@ -1606,8 +1608,49 @@ end
 -- ============================================================================
 -- Per-Frame Update
 -- ============================================================================
+do
+    local app = sdk.find_type_definition("via.Application")
+    local has_focus = app and app:get_method("get_HasFocus")
+    function state.has_focus()
+        if not has_focus then return true end
+        local ok, focused = pcall(function() return has_focus:call(nil) end)
+        return ok and focused
+    end
+end
+
+function kb_state.clear_wheel()
+    kb_state.last_wheel_delta = 0
+    kb_state.down.WHEEL_UP, kb_state.down.WHEEL_DOWN = false, false
+    kb_state.wheel_until.WHEEL_UP, kb_state.wheel_until.WHEEL_DOWN = -1, -1
+end
+
+function state.suspend_input()
+    state.focused = false
+    state.pending_lclick, state.pending_rclick, state.pending_mclick = false, false, false
+    pointer.down, pointer.prev_down, pointer.trig, pointer.rel = false, false, false, false
+    pointer.moved, pointer.is_dragging, pointer.hold_frames = false, false, 0
+    pointer.last_touch_frame = -100
+    pointer.cancel_gestures()
+    state.scroll_list = nil
+    native_touch.down, native_touch.prev_down = false, false
+    native_touch.trig_latch, native_touch.rel_latch = false, false
+    kb_state.down, kb_state.prev_down, kb_state.locked = {}, {}, {}
+    kb_state.scroll_steps = 0
+    kb_state.clear_wheel()
+    ctx.last_custom_mask, ds_pulse.mask = 0, 0
+    field_access_trig.active = false
+end
+
 local function poll_mouse_and_screen()
     state.frame_count = state.frame_count + 1
+
+    -- Raw HID continues reporting events while another window has focus.
+    if not state.has_focus() then
+        if state.focused then state.suspend_input() end
+        -- The HID activation click can arrive a couple of frames after focus.
+        state.resume_frame = state.frame_count + 4
+        return
+    end
 
     -- Keep cached cMkbIngameInput address up to date for fast suppression
     if ctx.cached_mkb_ingame_addr == 0 or (state.frame_count % 60 == 0) then
@@ -1703,6 +1746,19 @@ local function poll_mouse_and_screen()
 
     local cl, cr, cm = poll_unified_mkb_and_mouse()
     local t_down, t_trig, t_rel, t_x, t_y, t_has_pos = poll_native_touch()
+
+    -- Discard the activation click and rebase hover before accepting new input.
+    if not state.focused then
+        pointer.x, pointer.y = raw_mx or pointer.x, raw_my or pointer.y
+        state.prev_mx, state.prev_my = pointer.x, pointer.y
+        kb_state.clear_wheel()
+        for kid, pressed in pairs(kb_state.down) do
+            if pressed then kb_state.locked[kid] = true end
+        end
+        state.focused = state.frame_count >= state.resume_frame
+            and not (state.curr_down_l or state.curr_down_r or state.curr_down_m or t_down)
+        return
+    end
 
     -- Dual-Modality Pointer Arbitration + Mouse Promotion Guard (Buxton 3-State)
     local native_touch_active = t_down or t_trig or t_rel
@@ -1803,22 +1859,22 @@ local function poll_mouse_and_screen()
     local _, in_main, _, _, main_x, main_y = get_screen_mouse_coords(0)
     local in_any_screen = in_sub or in_main
 
-    -- The SF2 Items hook runs after pad sampling. Claim the raw wheel here
+    -- The list handlers run after pad sampling. Claim the raw wheel here
     -- so a single notch cannot also trigger a multi-frame menu key binding.
-    local list = state.item_list
-    kb_state.item_steps = 0
-    if list and state.frame_count - state.item_frame <= 1 and in_main
+    local list = state.scroll_list
+    if type(list) == "function" then list = list(main_x) end
+    kb_state.scroll_steps = 0
+    if list and state.frame_count - state.scroll_frame <= 1 and in_main
         and main_x >= list.left and main_x <= list.arrow + 8
-        and main_y >= list.top and main_y <= math.max(list.top + list.rows * 20, list.down + 9)
+        and main_y >= list.top and main_y <= (list.bottom or math.max(list.top + list.rows * 20, list.down + 9))
         and cfg.enabled and not rebind.active and not reframework:is_drawing_ui() then
         local delta = kb_state.last_wheel_delta
         if math.abs(delta) > 0.01 then
-            kb_state.item_steps = (delta > 0 and -1 or 1) * math.max(1, math.floor(math.abs(delta) + 0.5))
+            kb_state.scroll_steps = (delta > 0 and -1 or 1) * math.max(1, math.floor(math.abs(delta) + 0.5))
         elseif kb_state.down.WHEEL_UP or kb_state.down.WHEEL_DOWN then
-            kb_state.item_steps = kb_state.down.WHEEL_UP and -1 or 1
+            kb_state.scroll_steps = kb_state.down.WHEEL_UP and -1 or 1
         end
-        kb_state.down.WHEEL_UP, kb_state.down.WHEEL_DOWN = false, false
-        kb_state.wheel_until.WHEEL_UP, kb_state.wheel_until.WHEEL_DOWN = -1, -1
+        kb_state.clear_wheel()
     end
 
     update_context_state()
@@ -3793,6 +3849,11 @@ install_hook("app.cIngameInputBase", "success",
 -- SF1 story minigames and SF2 touch screens. Keep the game's own timing,
 -- scoring and pad handling.
 do
+    local drag_star, drag, stroke
+    function pointer.cancel_gestures()
+        drag_star, drag, stroke = nil, nil, nil
+    end
+
     local function track_pointer(hit)
         -- Music checks multiple prompts in one tick. Keep any matching target.
         if state.last_minigame_frame ~= state.frame_count then state.minigame_hit = false end
@@ -3908,7 +3969,6 @@ do
 
     -- A tap selects one end. Releasing a drag on a different star selects the other.
     -- Let the game handle duplicates, undo, validation and all button transitions.
-    local drag_star
     install_hook("app.rr1.cStarGame", "move", function(args)
         if not cfg.enabled or state.clicks_blocked_by_ui or rebind.active then
             drag_star = nil
@@ -3963,7 +4023,7 @@ do
         end
 
         local function active_screen(args)
-            if not cfg.enabled or state.clicks_blocked_by_ui or rebind.active then return end
+            if not state.focused or not cfg.enabled or state.clicks_blocked_by_ui or rebind.active then return end
             local screen = sdk.to_managed_object(args[2])
             local flags = safe_field(safe_field(screen, "member"), "mTutorialFlg")
             if flags and (flags & 1) == 0 then return screen end
@@ -4031,11 +4091,12 @@ do
             return true
         end
 
-        local drag
-        local function item_scroll_target(layout, first, count, x, y, inside)
-            local steps = kb_state.item_steps
-            kb_state.item_steps = 0
-            local cols = layout.cols
+        local function scroll_target(layout, first, count, x, y, inside)
+            local group = layout.group or layout
+            local steps = state.scroll_list == group and kb_state.scroll_steps or 0
+            state.scroll_list, state.scroll_frame = group, state.frame_count
+            kb_state.scroll_steps = 0
+            local cols = layout.cols or 1
             local last = math.ceil(count / cols) - layout.rows
             if drag and (drag.layout ~= layout or drag.kind ~= pointer.type
                 or state.frame_count - drag.frame > 1 or state.pending_lclick) then drag = nil end
@@ -4044,8 +4105,10 @@ do
             local row = first // cols
             local track = inside and math.abs(x - layout.arrow) <= 8
                 and y > layout.up + 9 and y < layout.down - 9
-            -- The thumb is 22 units tall. Keep the grab point fixed as it moves.
-            local start, finish = layout.up + 22, layout.down - 22
+            -- Short lists have a taller thumb. Keep the grab point fixed.
+            local track_height = layout.down - layout.up - 22
+            local half = math.max(11, math.floor(track_height * layout.rows / (last + layout.rows) / 2))
+            local start, finish = layout.up + 11 + half, layout.down - 11 - half
             local travel = finish - start
             local center = start + travel * row / last
             -- A fast mouse drag can leave the thumb before the button edge is
@@ -4056,13 +4119,13 @@ do
                 and (x < layout.arrow - 12 or track) and math.abs(y - layout.thumb_y) >= 3 then
                 grab = layout.thumb_y
             end
-            if track and not pointer.down and pointer.type == "mouse" and math.abs(y - center) <= 11 then
+            if track and not pointer.down and pointer.type == "mouse" and math.abs(y - center) <= half then
                 layout.thumb_y, layout.thumb_frame = y, state.frame_count
             end
             if grab and state.pending_lclick then
                 state.pending_lclick = false
                 local offset = grab - center
-                drag = {layout = layout, kind = pointer.type, offset = math.abs(offset) <= 11 and offset or 0}
+                drag = {layout = layout, kind = pointer.type, offset = math.abs(offset) <= half and offset or 0}
             end
             if track or drag then track_pointer(true) end
             local target, wheel
@@ -4090,14 +4153,13 @@ do
             local first = safe_field(history, layout.name .. "TopNo")
             local count = safe_field(page, "m" .. layout.name .. "Num")
             if not first or not count then return end
-            state.item_list, state.item_frame = layout, state.frame_count
             local _, inside, _, _, x, y = get_screen_mouse_coords(0)
             local key, index
             if inside then key, index = item_target(x, y, tab, layout, first, count) end
             track_pointer(key)
             if cancel_screen(screen, inside) then drag = nil; return end
             local selection = layout.name .. "SelNo"
-            local target, wheel = item_scroll_target(layout, first, count, x, y, inside)
+            local target, wheel = scroll_target(layout, first, count, x, y, inside)
             if target then
                 -- Keep the same visible slot, including on a partial last row.
                 local current = (wheel and cfg.hover_moves_cursor and index) or safe_field(history, selection) or first
@@ -4124,6 +4186,146 @@ do
         end
         for _, method in ipairs({"moveSubCard", "moveMaterial", "moveKeyItem"}) do
             install_hook("app.rr2.cSubItem", method, item_controls, function(retval) return retval end)
+        end
+
+        -- One-column lists keep their selection on the same visible row.
+        local function list_position(layout, first, current, count, x, y, inside)
+            if not first or not current or not count then return end
+            local target = scroll_target(layout, first, count, x, y, inside)
+            if inside and math.abs(x - layout.arrow) <= 8 and count > layout.rows then
+                local up = math.abs(y - layout.up) <= 9
+                if up or math.abs(y - layout.down) <= 9 then
+                    track_pointer(true)
+                    if state.pending_lclick then
+                        state.pending_lclick = false
+                        target = math.max(0, math.min(count - layout.rows, first + (up and -layout.rows or layout.rows)))
+                    end
+                end
+            end
+            if not target or target == first then return end
+            local offset = math.max(0, math.min(layout.rows - 1, current - first))
+            return target, target + offset
+        end
+
+        local function scroll_fields(layout, data, top, sel, count, x, y, inside)
+            local first, current = safe_field(data, top), safe_field(data, sel)
+            local target, selected = list_position(layout, first, current, count, x, y, inside)
+            if target and safe_set_field(data, top, target) then
+                if safe_set_field(data, sel, selected) then return target, selected end
+                safe_set_field(data, top, first)
+            end
+        end
+
+        local library = {left = 124, top = 20, bottom = 175, rows = 5, arrow = 243, up = 39, down = 156}
+        local function library_controls(args)
+            local screen = active_screen(args)
+            if not screen then return end
+            local lists = safe_field(safe_field(screen, "mMember"), "mLists")
+            local index = safe_call(screen, "getActiveList")
+            if not lists or not index then return end
+            local list = lists[index]
+            local _, inside, _, _, x, y = get_screen_mouse_coords(0)
+            local top, sel = scroll_fields(library, list, "Top", "Sel", safe_field(list, "TotalNum"), x, y, inside)
+            if top then
+                local gui = safe_field(screen, "library")
+                safe_call(gui, "updateCardList", index, top)
+                safe_call(gui, "viewCardList", index, list)
+                safe_call(gui, "setSelectedIndex", index, sel)
+                safe_call(screen, "setCardInfo", index, false)
+            end
+        end
+        for _, method in ipairs({"moveList", "moveList_Net"}) do
+            install_hook("app.rr2.cSubLibrary", method, library_controls, function(retval) return retval end)
+        end
+
+        local mail = {left = 8, top = 25, bottom = 117, rows = 4, arrow = 243, up = 31, down = 109}
+        install_hook("app.rr2.cSubMail", "moveSelect", function(args)
+            local screen = active_screen(args)
+            if not screen then return end
+            local page = safe_field(screen, "mMember")
+            local _, inside, _, _, x, y = get_screen_mouse_coords(0)
+            local top, sel = scroll_fields(mail, page, "mMailBoxTop", "mMailBoxCur", safe_field(page, "mMailBoxMax"), x, y, inside)
+            if top then
+                local gui = safe_field(screen, "_MailGUI")
+                safe_call(gui, "updateCardListOffset", top)
+                safe_call(gui, "setSelectedIndex", sel)
+            end
+        end, function(retval) return retval end)
+
+        local abilities = {left = 1, top = 32, bottom = 138, rows = 5, arrow = 137, up = 42, down = 125}
+        local equipped = {left = 160, top = 30, bottom = 115, rows = 5, arrow = 244, up = 37, down = 103}
+        local function ability_column(x) return x >= equipped.left and equipped or abilities end
+        abilities.group, equipped.group = ability_column, ability_column
+        install_hook("app.rr2.cSubAbility", "moveSelect", function(args)
+            local screen = active_screen(args)
+            if not screen then return end
+            local page = safe_field(screen, "mMember")
+            local history = safe_field(page, "mHistry")
+            local _, inside, _, _, x, y = get_screen_mouse_coords(0)
+            local layout = ability_column(x)
+            if drag and (drag.layout == abilities or drag.layout == equipped) then layout = drag.layout end
+            local equip = layout == equipped
+            local prefix = equip and "Equip" or "Get"
+            local count = safe_field(page, equip and "mEquipIdListViewNum" or "mGetListViewNum")
+            local top, sel = scroll_fields(layout, history, prefix .. "TopNo", prefix .. "SelNo", count, x, y, inside)
+            if top then
+                safe_set_field(page, equip and "mRefreshEquipList" or "mRefreshItemList", 1)
+                safe_set_field(page, "mRefreshInfo", 1)
+                local gui = safe_field(screen, "ability")
+                safe_call(gui, equip and "updateEquipList" or "updateAbilityList", top)
+                if safe_field(history, "SelListId") == (equip and 1 or 0) then
+                    safe_call(gui, equip and "setEquipSelectedIndex" or "setAbilitySelectedIndex", sel)
+                else
+                    -- Redrawing an inactive column can reveal a second cursor.
+                    safe_call(screen, "setCursorSeqActive")
+                end
+            end
+        end, function(retval) return retval end)
+
+        local records = {left = 10, top = 19, bottom = 173, rows = 4, arrow = 244, up = 42, down = 151}
+        install_hook("app.rr2.cSubRecord2", "moveSelect", function(args)
+            local screen = active_screen(args)
+            if not screen then return end
+            local page = safe_field(screen, "mMember")
+            if safe_field(page, "mRankFlag") then return end
+            local _, inside, _, _, x, y = get_screen_mouse_coords(0)
+            local count = safe_field(page, "mRecordNum")
+            local top, sel = scroll_fields(records, page, "mSelNoTop", "mSelNo", count, x, y, inside)
+            if top then
+                safe_set_field(page, "mRefleshFlag", true)
+                local gui = safe_field(screen, "_Record")
+                safe_call(gui, "updateOffset", count, top)
+                safe_call(gui, "updateRecord", page)
+                safe_call(gui, "setSelectedIndex", sel)
+            end
+        end, function(retval) return retval end)
+
+        local preview = {left = 116, top = 20, bottom = 175, rows = 5, arrow = 246, up = 42, down = 154}
+        local folder = {left = 116, top = 20, bottom = 175, rows = 5, arrow = 246, up = 41, down = 153}
+        local bag = {left = 10, top = 20, bottom = 175, rows = 5, arrow = 126, up = 40, down = 152}
+        local function deck_controls(args, layout)
+            local screen = active_screen(args)
+            if not screen or safe_field(screen, "_IsOpenSortMenu") then return end
+            local page = safe_field(screen, "mMember")
+            if safe_field(page, "mCardDragFlg") ~= 0 then return end
+            local index = layout == bag and 1 or 0
+            local tops, cursors, counts = safe_field(page, "mCardTopIdx"), safe_field(page, "mCardCurIdx"), safe_field(page, "mCardMaxNum")
+            if not tops or not cursors or not counts then return end
+            local first, current, count = safe_field(tops[index], "m_value"), safe_field(cursors[index], "m_value"), safe_field(counts[index], "m_value")
+            local _, inside, _, _, x, y = get_screen_mouse_coords(0)
+            local top, sel = list_position(layout, first, current, count, x, y, inside)
+            if top then
+                tops[index], cursors[index] = top, sel
+                if layout ~= preview then
+                    local gui = safe_field(screen, "_BattleCardDeckEdit")
+                    safe_call(gui, "updateCardListOffset", index, top)
+                    safe_call(gui, "setCardListSelectedIndex", index, sel)
+                    safe_call(screen, "setCardInfo", index)
+                end
+            end
+        end
+        for method, layout in pairs({moveSelSubFolder = preview, moveEditBag = bag, moveEditFolder = folder}) do
+            install_hook("app.rr2.cSubdeck", method, function(args) deck_controls(args, layout) end, function(retval) return retval end)
         end
 
         -- SF2 stone monuments. DENPA has four small character grids, ERAND has
@@ -4164,7 +4366,6 @@ do
             return true
         end
 
-        local stroke
         local function stone_controls(args)
             if not cfg.enabled or state.clicks_blocked_by_ui or rebind.active then
                 stroke = nil
@@ -4542,7 +4743,7 @@ install_hook("app.MessageDataPlayer", "waitKeyFunc_key_nc",
 -- ============================================================================
 install_hook("ace.cTouchInputInfo", "onTouchEvent",
     function(args)
-        if not cfg.enabled or cfg.input_modality_mode == 3 then return end
+        if not state.focused or not cfg.enabled or cfg.input_modality_mode == 3 then return end
         local ok, ginfo = pcall(function()
             return sdk.to_valuetype(args[3], "via.hid.TouchGestureInfo")
         end)
@@ -4698,6 +4899,7 @@ end)
 -- ============================================================================
 re.on_frame(function()
     poll_mouse_and_screen()
+    if not state.focused then return end
     poll_field_touch_access_passive()
 
     if not cfg.enabled then return end
