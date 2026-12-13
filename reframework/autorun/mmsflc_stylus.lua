@@ -4312,6 +4312,9 @@ do
                 if row >= 0 and row < layout.rows and index < count then
                     track_pointer(true)
                     if state.pending_lclick or should_hover_move_cursor() or (wheel and cfg.hover_moves_cursor) then
+                        -- A nil top skips the redraw (which restarts card art loading).
+                        -- Keep the hit for clicks and ability column changes.
+                        if (target or first) == first and index == current then return nil, index, true end
                         return target or first, index, true
                     end
                 end
@@ -4324,7 +4327,8 @@ do
         local function scroll_fields(layout, data, top, sel, count, x, y, inside)
             local first, current = safe_field(data, top), safe_field(data, sel)
             local target, selected, pointed = list_position(layout, first, current, count, x, y, inside)
-            if target and safe_set_field(data, top, target) then
+            if not target then return nil, selected, pointed end
+            if safe_set_field(data, top, target) then
                 if safe_set_field(data, sel, selected) then return target, selected, pointed end
                 safe_set_field(data, top, first)
             end
@@ -4349,8 +4353,8 @@ do
                 safe_call(gui, "viewCardList", index, list)
                 safe_call(gui, "setSelectedIndex", index, sel)
                 safe_call(screen, "setCardInfo", index, false)
-                if pointed then state.pending_lclick = false end
             end
+            if pointed then state.pending_lclick = false end
         end
         for _, suffix in ipairs({"", "_Net"}) do
             install_hook("app.rr2.cSubLibrary", "moveList" .. suffix, function(args)
@@ -4372,8 +4376,8 @@ do
                 local gui = safe_field(screen, "_MailGUI")
                 safe_call(gui, "updateCardListOffset", top)
                 safe_call(gui, "setSelectedIndex", sel)
-                button(screen, pointed, "clickMailBoxList", sel)
             end
+            button(screen, pointed, "clickMailBoxList", sel)
         end, function(retval) return retval end)
 
         local abilities = {left = 1, top = 32, pitch = 21.2, bottom = 138, rows = 5, arrow = 137, up = 42, down = 125}
@@ -4395,24 +4399,25 @@ do
             local prefix = equip and "Equip" or "Get"
             local count = safe_field(page, equip and "mEquipIdListViewNum" or "mGetListViewNum")
             local top, sel, pointed = scroll_fields(layout, history, prefix .. "TopNo", prefix .. "SelNo", count, x, y, inside)
-            if top then
+            local column = equip and 1 or 0
+            local switch = pointed and safe_field(history, "SelListId") ~= column
+            if top or switch then
                 safe_set_field(page, equip and "mRefreshEquipList" or "mRefreshItemList", 1)
                 safe_set_field(page, "mRefreshInfo", 1)
                 local gui = safe_field(screen, "ability")
-                safe_call(gui, equip and "updateEquipList" or "updateAbilityList", top)
-                local column = equip and 1 or 0
-                if pointed and safe_field(history, "SelListId") ~= column then
+                if top then safe_call(gui, equip and "updateEquipList" or "updateAbilityList", top) end
+                if switch then
                     safe_call(screen, "setSelectListId", column)
                     safe_call(screen, "setCursorSeqActive")
                 end
                 if safe_field(history, "SelListId") == column then
                     safe_call(gui, equip and "setEquipSelectedIndex" or "setAbilitySelectedIndex", sel)
-                    button(screen, pointed, KEY_A)
                 else
                     -- Redrawing an inactive column can reveal a second cursor.
                     safe_call(screen, "setCursorSeqActive")
                 end
             end
+            if pointed and safe_field(history, "SelListId") == column then button(screen, true, KEY_A) end
         end, function(retval) return retval end)
 
         local records = {left = 10, top = 19, row_top = 22, pitch = 37, bottom = 173, rows = 4, arrow = 244, up = 42, down = 151}
@@ -4431,8 +4436,8 @@ do
                 safe_call(gui, "updateOffset", count, top)
                 safe_call(gui, "updateRecord", page)
                 safe_call(gui, "setSelectedIndex", sel)
-                button(screen, pointed, KEY_A)
             end
+            button(screen, pointed, KEY_A)
         end, function(retval) return retval end)
 
         install_hook("app.rr2.cSubdeck", "moveSelSubMenu", function(args)
@@ -4521,9 +4526,9 @@ do
                     safe_call(gui, "updateCardListOffset", index, top)
                     safe_call(gui, "setCardListSelectedIndex", index, sel)
                     safe_call(screen, "setCardInfo", index)
-                    button(screen, pointed, "clickEditCardProc")
                 end
             end
+            button(screen, pointed, "clickEditCardProc")
         end
         for method, layout in pairs({moveSelSubFolder = preview, moveEditBag = bag, moveEditFolder = folder}) do
             install_hook("app.rr2.cSubdeck", method, function(args) deck_controls(args, layout) end, function(retval) return retval end)
