@@ -7,7 +7,7 @@ Restore Nintendo DS stylus / mouse / touch controls and context-split PC Mouse &
 ### 1. Dual-Modality Pointer Layer: Physical Mouse + Native Windows Touchscreen
 Both **Mouse** and **Touchscreen** coexist cleanly in one unified pointer pipeline (Buxton 3-State model) — never dropping mouse ergonomics or forcing hover artifacts onto touchscreens:
 - **Auto Coexistence Mode (Default)**:
-  - **Mouse**: Retains hover-to-preview cursor (`State 1 ↔ State 2`), custom stylus crosshair, Right-Click Cancel (`B`), and Middle-Click Card Info (`Y`).
+  - **Mouse**: With **Show Stylus Pointer / Touch Ring** enabled, the crosshair stays visible throughout the focused game window, including card previews and empty space. It turns yellow over recognized targets and stays white elsewhere. Right-click cancels (`B`) and middle-click shows card info (`Y`).
   - **Touchscreen**: Reads native RE Engine touch (`ace.TouchInputManager` / `ace.cTouchInputInfo.onTouchEvent`) with **zero-hover direct actuation** (`State 0 ↔ State 2`), contact ring feedback only while touching, configurable **Touch Drag Slop** (px), and a **Mouse Promotion Guard** (suppresses Windows synthetic touch-to-mouse `M1` & move events so tapping never double-fires or triggers Battle Mega Buster!).
 - **Selectable Modes**: `Auto (Mouse + Touch)`, `Direct Touch Only (Zero-Hover)`, or `Mouse Only`.
 

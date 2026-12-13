@@ -399,7 +399,7 @@ local cfg = {
     hover_moves_cursor = true,      -- true: hover moves cursor + left click confirms; false: click-only stylus
     right_click_cancel = true,      -- right click cancels / goes back (KEY_B)
     middle_click_info = true,       -- middle click opens card info on Custom Screen (KEY_Y)
-    show_custom_cursor = true,      -- draw stylus crosshair when mouse-interactive UI is active
+    show_custom_cursor = true,      -- window-wide mouse crosshair and touch contact ring
     debug_overlay = false,          -- draw screen rects, hitboxes & diagnostic HUD
     allow_click_with_menu = false,  -- allow clicking game UI even while REFramework menu is open
     pivot_mode = 1,                 -- 1 = Top-Left Anchor (Default, auto-adapts to all layouts/scales), 2 = Center Anchor
@@ -5188,16 +5188,20 @@ re.on_frame(function()
     end
 
     local minigame_active = (state.frame_count - state.last_minigame_frame) <= 3
-    local has_interactive_ui = state.in_custom_select
+    local px, py = pointer.x, pointer.y
+    local show_mouse = pointer.type == "mouse"
+        and px >= 0 and px < state.win_w and py >= 0 and py < state.win_h
+    local show_touch = pointer.type == "touch" and pointer.down and (
+        state.in_custom_select
         or minigame_active
         or state.in_choice_dialog
         or state.in_dialog_wait
         or state.rr3_subscrn_active
         or (#state.field_access_hitboxes > 0)
         or (#rr3_numkey_state.boxes > 0)
-        or (rr3_numkey_state.finger_box ~= nil)
+        or (rr3_numkey_state.finger_box ~= nil))
 
-    if cfg.show_custom_cursor and has_interactive_ui and not reframework:is_drawing_ui() then
+    if cfg.show_custom_cursor and (show_mouse or show_touch) and not reframework:is_drawing_ui() then
         local is_over_target = (state.hovered_id ~= nil)
             or (minigame_active and state.minigame_hit)
             or (state.hovered_choice_label ~= nil)
@@ -5210,8 +5214,7 @@ re.on_frame(function()
             end
         end
 
-        local px, py = pointer.x, pointer.y
-        if pointer.type == "mouse" then
+        if show_mouse then
             local col = is_over_target and 0xFF00FFFF or 0xFFFFFFFF
             draw.filled_rect(px - 3, py - 3, 6, 6, col)
             draw.outline_rect(px - 5, py - 5, 10, 10, 0xFF000000)
@@ -5219,7 +5222,7 @@ re.on_frame(function()
             draw.line(px + 5, py, px + 9, py, col)
             draw.line(px, py - 9, px, py - 5, col)
             draw.line(px, py + 5, px, py + 9, col)
-        elseif pointer.down then
+        else
             -- Touch contact ring (visible ONLY while touching screen; zero lingering cursor on touch)
             local col = is_over_target and 0xFF00FFAA or 0xAAFFFFFF
             draw.outline_rect(px - 14, py - 14, 28, 28, col)
