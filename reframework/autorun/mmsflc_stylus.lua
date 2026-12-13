@@ -800,6 +800,7 @@ local kb_state = {
     },
     locked = {},                -- [key_id] = true while waiting for release after context switch
     last_wheel_delta = 0.0,
+    item_steps = 0,
 }
 
 -- Interactive Click-to-Rebind State Machine
@@ -1799,8 +1800,26 @@ local function poll_mouse_and_screen()
     state.nds_x = nx
     state.nds_y = ny
 
-    local _, in_main = get_screen_mouse_coords(0)
+    local _, in_main, _, _, main_x, main_y = get_screen_mouse_coords(0)
     local in_any_screen = in_sub or in_main
+
+    -- The SF2 Items hook runs after pad sampling. Claim the raw wheel here
+    -- so a single notch cannot also trigger a multi-frame menu key binding.
+    local list = state.item_list
+    kb_state.item_steps = 0
+    if list and state.frame_count - state.item_frame <= 1 and in_main
+        and main_x >= list.left and main_x <= list.arrow + 8
+        and main_y >= list.top and main_y <= math.max(list.top + list.rows * 20, list.down + 9)
+        and cfg.enabled and not rebind.active and not reframework:is_drawing_ui() then
+        local delta = kb_state.last_wheel_delta
+        if math.abs(delta) > 0.01 then
+            kb_state.item_steps = (delta > 0 and -1 or 1) * math.max(1, math.floor(math.abs(delta) + 0.5))
+        elseif kb_state.down.WHEEL_UP or kb_state.down.WHEEL_DOWN then
+            kb_state.item_steps = kb_state.down.WHEEL_UP and -1 or 1
+        end
+        kb_state.down.WHEEL_UP, kb_state.down.WHEEL_DOWN = false, false
+        kb_state.wheel_until.WHEEL_UP, kb_state.wheel_until.WHEEL_DOWN = -1, -1
+    end
 
     update_context_state()
     compute_custom_pad_mask()
@@ -4003,10 +4022,66 @@ do
             if index < count then return KEY_A, index end
         end
 
+        local function select_item(page, tab, history, field, index)
+            if safe_field(history, field) == index then return true end
+            if not safe_set_field(history, field, index) then return false end
+            -- Direct selection bypasses the native cursor's description refresh.
+            local refresh = safe_field(page, "mRefleshMess")
+            if refresh then pcall(function() refresh[tab] = true end) end
+            return true
+        end
+
+        local drag
+        local function item_scroll_target(layout, first, count, x, y, inside)
+            local steps = kb_state.item_steps
+            kb_state.item_steps = 0
+            local cols = layout.cols
+            local last = math.ceil(count / cols) - layout.rows
+            if drag and (drag.layout ~= layout or drag.kind ~= pointer.type
+                or state.frame_count - drag.frame > 1 or state.pending_lclick) then drag = nil end
+            if last <= 0 then drag = nil; return end
+
+            local row = first // cols
+            local track = inside and math.abs(x - layout.arrow) <= 8
+                and y > layout.up + 9 and y < layout.down - 9
+            -- The thumb is 22 units tall. Keep the grab point fixed as it moves.
+            local start, finish = layout.up + 22, layout.down - 22
+            local travel = finish - start
+            local center = start + travel * row / last
+            -- A fast mouse drag can leave the thumb before the button edge is
+            -- sampled. Use the preceding hover only for movement within the list.
+            local grab = track and y
+            if pointer.trig and pointer.type == "mouse" and layout.thumb_frame == state.frame_count - 1
+                and inside and x >= layout.left and y >= layout.top and y <= layout.down - 9
+                and (x < layout.arrow - 12 or track) and math.abs(y - layout.thumb_y) >= 3 then
+                grab = layout.thumb_y
+            end
+            if track and not pointer.down and pointer.type == "mouse" and math.abs(y - center) <= 11 then
+                layout.thumb_y, layout.thumb_frame = y, state.frame_count
+            end
+            if grab and state.pending_lclick then
+                state.pending_lclick = false
+                local offset = grab - center
+                drag = {layout = layout, kind = pointer.type, offset = math.abs(offset) <= 11 and offset or 0}
+            end
+            if track or drag then track_pointer(true) end
+            local target, wheel
+            if drag then
+                target = math.floor((y - drag.offset - start) * last / travel + 0.5)
+                drag.frame = state.frame_count
+                if not pointer.down then drag = nil end
+            elseif steps ~= 0 and not state.pending_lclick then
+                target, wheel = row + steps, true
+            else
+                return
+            end
+            return math.max(0, math.min(last, target)) * cols, wheel
+        end
+
         -- Only the idle item handlers accept these keys. Dialogs keep their own input.
         local function item_controls(args)
             local screen = active_screen(args)
-            if not screen then return end
+            if not screen then drag = nil; return end
             local page = safe_field(screen, "mMember")
             local tab = safe_field(page, "mScreenNo")
             local layout = item_tabs[tab]
@@ -4015,12 +4090,24 @@ do
             local first = safe_field(history, layout.name .. "TopNo")
             local count = safe_field(page, "m" .. layout.name .. "Num")
             if not first or not count then return end
+            state.item_list, state.item_frame = layout, state.frame_count
             local _, inside, _, _, x, y = get_screen_mouse_coords(0)
             local key, index
             if inside then key, index = item_target(x, y, tab, layout, first, count) end
             track_pointer(key)
-            if cancel_screen(screen, inside) or not key then return end
+            if cancel_screen(screen, inside) then drag = nil; return end
             local selection = layout.name .. "SelNo"
+            local target, wheel = item_scroll_target(layout, first, count, x, y, inside)
+            if target then
+                -- Keep the same visible slot, including on a partial last row.
+                local current = (wheel and cfg.hover_moves_cursor and index) or safe_field(history, selection) or first
+                local selected = math.min(count - 1, target + math.max(0, current - first))
+                if target == first or safe_set_field(history, layout.name .. "TopNo", target) then
+                    select_item(page, tab, history, selection, selected)
+                end
+                return
+            end
+            if not key then return end
             -- A horizontal key switches tabs only from the outer column.
             if state.pending_lclick and layout.cols == 2 and (key == KEY_LEFT or key == KEY_RIGHT) and count > 0 then
                 local current = safe_field(history, selection) or first
@@ -4028,7 +4115,7 @@ do
                 if index >= count then index = current end
             end
             if index and (state.pending_lclick or should_hover_move_cursor()) then
-                if not safe_set_field(history, selection, index) then return end
+                if not select_item(page, tab, history, selection, index) then return end
             end
             if state.pending_lclick then
                 state.pending_lclick = false
