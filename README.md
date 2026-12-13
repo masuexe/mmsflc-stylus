@@ -52,6 +52,9 @@ With **Show Stylus Pointer / Touch Ring** enabled, the white mouse pointer turns
 - **Star Carrier** — Tap the icon in the field, then tap a tile on the main menu. The game still checks which tiles are unlocked.
 - **Scrolling** — Roll the wheel over a list to move one row per notch, drag its scrollbar to jump through the list, or tap the arrows to move a page. This works in Items, the Card Library, Mail, folder preview, folder editing, the Card Box, Abilities and defeat records. In Abilities, each column scrolls independently. Outside a list, the wheel keeps its normal bindings.
 - **Items** — Tap an entry to select it or a tab to switch between Material Waves, Sub Cards and Key Items. Tap Exit or right-click to go back.
+- **Card Library** — Tap a card row to see its artwork and details. Use the top arrows to change categories.
+- **Battle Cards** — Choose a folder and open its menu. In the editor, use the top arrow to switch between the folder and Card Box. Both lists support card selection and the Sort menu. Dragging cards between lists is still unsupported.
+- **Other menus** — Tap profile panels, Brother portraits, Mega's menu options, ability rows, defeat records and mail entries. Use the on-screen Exit button or right-click to go back.
 - **Stone monuments** — Select a grid on the four-grid screen. Tap two dots to draw a line, or hold the first dot and release on the second. The timed puzzle uses one larger grid. The pointer turns yellow over targets when **Show Stylus Pointer / Touch Ring** is enabled. If a quick drag only registers one dot, use two taps.
 - **Four-grid controls** — Tap Cancel or right-click to return to grid selection after drawing. Once all four grids have strokes, tap OK from grid selection to submit. Reset clears only the selected grid. Tap Cancel again from grid selection to leave the puzzle.
 - **Timed puzzle** — Tap Reset to clear your lines or OK to submit directly.
@@ -108,6 +111,7 @@ A full clean-room audit of all original Nintendo DS touchscreen interactions acr
 - [x] SF1/SF2 Field Touch Access (`app.cTouchAccessManager`)
 - [x] SF3 Universal SubScreens, Field Popups, Fingerprint Hold & 10-Key Numkey (`app.rr3.cSubscrnPrmTouch` / `PopFinger` / `PopNumkey`)
 - [x] SF2 main menu, Items tabs and stone monument puzzles
+- [x] SF2 Card Library, folder navigation, list scrolling and common submenu buttons
 - [ ] Remaining SF1/SF2 SubScreen menus, Title screen & soft keyboards (`cTitle`, `cSubMenu`, `cSubdeck`, `cSubWarrock`, `cShop`, `cInputscrn` / `cSubInput`)
 - [ ] SF1/SF2 Field stylus-drag movement (`SYS_TOUCH_MOVE_FLAG`)
 - [x] SF1 story minigame controls (Rodeo, Duck Drop, Music, Rescue Wave, Constellation)
