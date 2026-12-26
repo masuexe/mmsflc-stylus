@@ -2635,6 +2635,8 @@ local function build_fsg_choice_boxes(sel_win, engine_id)
                         local ok_2d, x2, y2 = pcall(function() return idx2d.x, idx2d.y end)
                         if ok_2d and x2 ~= nil and y2 ~= nil then
                             ix, iy = x2, y2
+                            -- SF2 vertical menus can report GlobalIndex 0 for every row.
+                            if idx1d == 0 and ix == 0 and iy == i then idx1d = iy end
                         end
                     end
 
@@ -4108,10 +4110,11 @@ do
             menu_selection(screen, index, "_PersonalView", "setSelectedIndex")
         end, function(retval) return retval end)
 
-        install_hook("app.rr2.cSubBrother", "keySelectSub", function(args)
+        -- The portrait handlers read confirm/change before calling keySelectSub.
+        install_hook("app.rr2.cSubBrother", "main", function(args)
             local screen = active_screen(args)
             local page = safe_field(screen, "mMember")
-            if safe_field(page, "mRno") ~= 0 then return end
+            if safe_field(page, "mRno") ~= 0 or safe_field(page, "mCursorView") ~= 1 then return end
             local _, inside, _, _, x, y = get_screen_mouse_coords(0)
             if not inside or exit_button(screen, inside, x, y, 128, 183) then return end
             if math.abs(x - 128) <= 34 and math.abs(y - 168) <= 7 then
@@ -4128,6 +4131,14 @@ do
                 elseif x >= 174 and x <= 252 then index = 4 + row end
             end
             menu_selection(screen, index, "_BrotherMenu", "setSelectedIndex")
+        end, function(retval) return retval end)
+
+        install_hook("app.rr2.cSubMyPage", "main", function(args)
+            local screen = active_screen(args)
+            local page = safe_field(screen, "mMember")
+            if safe_field(page, "mRno") ~= 0 or safe_field(page, "mRno2") ~= 0 then return end
+            local _, inside, _, _, x, y = get_screen_mouse_coords(0)
+            exit_button(screen, inside, x, y, 64, 180)
         end, function(retval) return retval end)
 
         install_hook("app.rr2.cSubWarrock", "moveMenuSel", function(args)
