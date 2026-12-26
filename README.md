@@ -15,6 +15,7 @@ Both **Mouse** and **Touchscreen** coexist cleanly in one unified pointer pipeli
 - **SF1 & SF2 Field Touch Access (`app.cTouchAccessManager`)**: Click or tap interactive field Wave Holes, Transer/Star Carrier icons, Comps (`PLUG_IN`), and Warps directly on screen.
 - **SF3 Universal SubScreens & Field Popups (`app.rr3.cSubscrnPrmTouch` / `cSubscrn.getTouchResult`)**: Unified Z-order hitbox bridge covering SF3 bottom-screen menus, Hunter-VG popups, tabs, and buttons across `cSubControl`.
 - **SF3 Battle Cards (`app.rr3.cSubFolder`)** supports folder selection, folder actions, card selection, sorting menus and Card Box filters. Use the wheel to scroll one row at a time, click the arrows to turn pages, or drag the scrollbar.
+- **SF3 Library (`app.rr3.cSubLibrary`)** supports switching between Standard, MEGA and GIGA, selecting cards to view their details, scrolling with the wheel, paging with the arrows and dragging the scrollbar.
 - **SF3 Fingerprint Scanner (`app.rr3.cSubscrnPopFinger`)**: Continuous hold-to-scan support for both Mouse hold and Touch hold.
 - **SF3 10-Key Passcode Keypad (`app.rr3.cSubscrnPopNumkey`)**: Direct tap/click keypad support (`0–9`, `BS`, `OK`) reading live `TenkeyPopup._InputList` bounds with calibrated NDS fallback.
 

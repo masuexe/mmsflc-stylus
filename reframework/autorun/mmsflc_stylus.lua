@@ -1484,7 +1484,7 @@ local function compute_custom_pad_mask()
         elseif (state.frame_count - state.last_minigame_frame) <= 2 and state.minigame_hit then
             stylus_owns_m1 = true
             stylus_owns_m2 = cfg.right_click_cancel
-        elseif cfg.enable_rr3_subscreen_touch and state.in_sub and state.frame_count - (state.rr3_folder_frame or -100) <= 1 then
+        elseif cfg.enable_rr3_subscreen_touch and state.in_sub and state.frame_count - (state.rr3_card_list_frame or -100) <= 1 then
             stylus_owns_m1 = true
             stylus_owns_m2 = cfg.right_click_cancel
         elseif cfg.enable_rr3_subscreen_touch and (state.rr3_touch_hit ~= nil or finger_active or numkey_active) then
@@ -5130,31 +5130,42 @@ install_hook("app.rr3.cSubPopup", "moveMenuMain",
     function(retval) return retval end
 )
 
--- Battle Cards uses pad navigation and separate GUI lists for each modal state.
-function rr3_ui.install_folder()
+-- Battle Cards and Library share five-row lists with pad navigation.
+function rr3_ui.install_card_lists()
     -- Wheel bounds are DS coordinates. The scrollbar and buttons use GUI pixels.
     -- first and last are the thumb centres at the ends of the track.
-    local preview = {sub=true, left=117, arrow=247, top=20, bottom=175, x=1390, first=350, last=726}
-    local folder = {sub=true, left=117, arrow=247, top=20, bottom=175, x=1387, first=350, last=738}
-    local box = {sub=true, left=10, arrow=126, top=20, bottom=175, x=711, first=350, last=738}
+    local preview = {sub=true, left=117, arrow=247, top=20, bottom=175, x=1390, up=225, down=848, first=350, last=726}
+    local folder = {sub=true, left=117, arrow=247, top=20, bottom=175, x=1387, up=225, down=862, first=350, last=738}
+    local box = {sub=true, left=10, arrow=126, top=20, bottom=175, x=711, up=225, down=862, first=350, last=738}
+    local library = {sub=true, left=126, arrow=243, top=22, bottom=174, x=1368, up=220, down=882, first=345, last=755}
     local drag
 
     local function handle(f, mode)
         if not cfg.enabled or not cfg.enable_rr3_subscreen_touch then return end
         local m = safe_field(f, "mMember")
         local editing = mode == "edit" or mode == "sort"
-        local gui = safe_field(f, editing and "subfolder_EditGUI" or "subfolder_SelGUI")
+        local browsing = mode == "library"
+        local gui = safe_field(f, browsing and "_ScreenGUI" or editing and "subfolder_EditGUI" or "subfolder_SelGUI")
         if not m or not is_gui_visible(gui) then return end
         if editing and safe_call(gui, "IsFinishChangePage") == false then return end
 
-        local dir = safe_field(m, "mActiveCardListDir")
-        local list = safe_field(m, "mpActiveCardList")
-        local count = safe_field(list, "IdxNum") or 0
+        local dir, list, layout
+        if browsing then
+            if safe_call(gui, "isFinishPageSwitch") == false then return end
+            dir = safe_field(m, "mSelectListIdx")
+            local lists = safe_field(m, "mLists")
+            if not lists or not dir or dir < 0 or dir >= #lists then return end
+            list, layout = lists[dir], library
+        else
+            dir = safe_field(m, "mActiveCardListDir")
+            list = safe_field(m, "mpActiveCardList")
+            if mode == "select" then layout = preview end
+            if mode == "edit" then layout = dir == 1 and box or folder end
+        end
+        local selection = browsing and "Sel" or "SelectIdx"
+        local count = safe_field(list, browsing and "TotalNum" or "IdxNum") or 0
         local top = safe_field(list, "TopIdx") or 0
-        local selected = safe_field(list, "SelectIdx") or 0
-        local layout
-        if mode == "select" then layout = preview end
-        if mode == "edit" then layout = dir == 1 and box or folder end
+        local selected = safe_field(list, selection) or 0
 
         local boxes, hit = {}, nil
         local function add(kind, idx, rect, label)
@@ -5165,7 +5176,13 @@ function rr3_ui.install_folder()
             boxes[#boxes+1] = b
             if b.hit then hit = b end
         end
-        if mode == "select" then
+        if browsing then
+            if dir > 0 then add("key", KEY_LEFT, {70,51,88,86}, "Previous") end
+            if dir < 2 then add("key", KEY_RIGHT, {1375,51,88,86}, "Next") end
+            for i=0,math.min(5,count-top)-1 do
+                add("card", i, {999,202+172*i,570,166}, "Card "..(top+i+1))
+            end
+        elseif mode == "select" then
             for i=0,math.min(4, safe_field(m, "mFolderNum") or 0)-1 do
                 add("folder", i, {298,230+136*i,530,116}, "Folder "..(i+1))
             end
@@ -5196,14 +5213,17 @@ function rr3_ui.install_folder()
             add("key", KEY_B, mode == "edit" and dir == 1 and {1103,1034,266,76} or rr3_ui.library_exit, "Exit")
         end
         local limit = math.max(0, count-5)
+        -- GIGA still has page buttons even when every card fits on screen.
+        if layout and (limit > 0 or browsing) then
+            add("key", KEY_L, {layout.x,layout.up,88,96}, "PgUp")
+            add("key", KEY_R, {layout.x,layout.down,88,96}, "PgDn")
+        end
         if layout and limit > 0 then
-            add("key", KEY_L, {layout.x,225,88,96}, "PgUp")
-            add("key", KEY_R, {layout.x,layout == preview and 848 or 862,88,96}, "PgDn")
             add("track", 0, {layout.x,(layout.first+layout.last)/2,88,layout.last-layout.first+116}, "Scroll")
         end
         state.rr3_touch_hitboxes, state.rr3_touch_hit = boxes, hit
         state.rr3_subscrn_active, state.active_game = true, "RR3"
-        state.last_rr3_sub_frame, state.rr3_folder_frame = state.frame_count, state.frame_count
+        state.last_rr3_sub_frame, state.rr3_card_list_frame = state.frame_count, state.frame_count
 
         local steps = layout and state.scroll_list == layout and kb_state.scroll_steps or 0
         state.scroll_list, state.scroll_frame = layout, state.frame_count
@@ -5217,7 +5237,7 @@ function rr3_ui.install_folder()
         end
         local click = state.pending_lclick
         if click then state.pending_lclick = false end
-        if drag and (click or layout ~= drag.layout or state.frame_count - drag.frame > 1) then drag = nil end
+        if drag and (click or layout ~= drag.layout or dir ~= drag.dir or state.frame_count - drag.frame > 1) then drag = nil end
         local focus = hit and (click or should_hover_move_cursor())
         local old_top, old_selected = top, selected
         if layout and limit > 0 and (steps ~= 0 or drag or (click and hit and hit.kind == "track")) then
@@ -5225,7 +5245,7 @@ function rr3_ui.install_folder()
             local span = layout.last-layout.first
             if not drag and click and hit and hit.kind == "track" then
                 local offset = y - (layout.first + span*top/limit)
-                drag = {layout=layout, offset=math.abs(offset) <= 58 and offset or 0}
+                drag = {layout=layout, dir=dir, offset=math.abs(offset) <= 58 and offset or 0}
             end
             if drag then
                 drag.frame = state.frame_count
@@ -5236,6 +5256,8 @@ function rr3_ui.install_folder()
             local row = layout == preview and 0 or math.max(0, math.min(4, selected-top))
             if hit and hit.kind == "card" and cfg.hover_moves_cursor then row = hit.idx end
             top, selected = next_top, next_top + row
+        elseif browsing and steps ~= 0 and count > 0 then
+            selected = math.max(0, math.min(count-1, selected+steps))
         elseif focus and hit.kind == "card" then
             selected = top + hit.idx
         elseif focus and hit.kind == "folder" then
@@ -5253,14 +5275,18 @@ function rr3_ui.install_folder()
         end
         if layout and list and (top ~= old_top or selected ~= old_selected) then
             safe_set_field(list, "TopIdx", top)
-            safe_set_field(list, "SelectIdx", selected)
-            if editing then
+            safe_set_field(list, selection, selected)
+            if browsing then
+                safe_call(gui, "updateCardList", dir, top)
+                safe_call(gui, "setSelectedIndex", dir, selected)
+            elseif editing then
                 safe_call(f, "setSelectedIndex", list, dir)
             else
                 safe_call(gui, "SetBattleCardListSelectIdx", top, selected)
             end
         end
         if not click or not hit or hit.kind == "track" then return end
+        if browsing and hit.kind == "card" then return end
         if hit.kind == "filter" then
             safe_call(f, "callbackEditMenu", 58+hit.idx, 0)
         else
@@ -5273,29 +5299,11 @@ function rr3_ui.install_folder()
             function(args) handle(sdk.to_managed_object(args[2]), mode) end,
             function(retval) return retval end)
     end
+    install_hook("app.rr3.cSubLibrary", "moveCardSel",
+        function(args) handle(sdk.to_managed_object(args[2]), "library") end,
+        function(retval) return retval end)
 end
-rr3_ui.install_folder()
-
--- The library list uses a smaller, centred Exit with no native touch region.
-install_hook("app.rr3.cSubLibrary", "moveCardSel",
-    function(args)
-        if not cfg.enabled or not cfg.enable_rr3_subscreen_touch then return end
-        local library = sdk.to_managed_object(args[2])
-        if not is_gui_visible(safe_field(library, "_ScreenGUI")) then return end
-        local exit = rr3_ui.exit_box(rr3_ui.library_exit, "library_exit")
-        if not exit then return end
-        state.rr3_touch_hitboxes = {exit}
-        state.rr3_touch_hit = exit.hit and exit or nil
-        state.rr3_subscrn_active = true
-        state.last_rr3_sub_frame = state.frame_count
-        state.active_game = "RR3"
-        if (exit.hit and state.pending_lclick) or (state.in_sub and cfg.right_click_cancel and state.pending_rclick) then
-            state.pending_lclick, state.pending_rclick = false, false
-            inject_dialog_key(KEY_B, nil)
-        end
-    end,
-    function(retval) return retval end
-)
+rr3_ui.install_card_lists()
 
 install_hook("app.rr3.cSubControl", "move",
     function(args)
