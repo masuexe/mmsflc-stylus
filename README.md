@@ -18,7 +18,11 @@ Both **Mouse** and **Touchscreen** coexist cleanly in one unified pointer pipeli
 - **SF3 Library (`app.rr3.cSubLibrary`)** supports switching between Standard, MEGA and GIGA, selecting cards to view their details, scrolling with the wheel, paging with the arrows and dragging the scrollbar.
 - **SF3 Message and Keywords** — Click a message or keyword to read it. Use Sort to change the keyword order. Scroll one row at a time with the wheel, click the page arrows or drag the scrollbar.
 - **SF3 Item** — Select an item in either column to see its description. Use the top arrows to switch between Sub Cards and Key Items. The wheel moves one row at a time.
-- **SF3 Rockman and defeat records** — Click a menu option on the left or scroll the parameters on the right. The defeat records list also supports the wheel, page arrows and scrollbar dragging.
+- **SF3 Rockman and defeat records** — Click a menu option on the left or scroll the parameters on the right. The defeat records list also supports the wheel, page arrows and scrollbar dragging. Click outside the Brother Ranking panel to return to the list.
+- **SF3 Brother** — Click your portrait to open your profile or a Brother to open their menu. Use the arrows or wheel to turn profile pages. Your profile also has shortcuts to Rezon Cards and White Cards.
+- **SF3 Abilities** — Click an ability in either list to equip or remove it. Scroll each column independently with the wheel, page arrows or scrollbar. The Info, Sort and Remove All buttons are also clickable.
+- **SF3 Warrock** — Choose Change Equipment, then use the arrows or wheel to preview weapons. Click the weapon name and choose Yes to equip it or No to keep browsing. Click Exit to leave the preview.
+- **SF3 Noise Cards** — Use the wheel to move through the list or click a card to select it.
 - **SF3 Fingerprint Scanner (`app.rr3.cSubscrnPopFinger`)**: Continuous hold-to-scan support for both Mouse hold and Touch hold.
 - **SF3 10-Key Passcode Keypad (`app.rr3.cSubscrnPopNumkey`)**: Direct tap/click keypad support (`0–9`, `BS`, `OK`) reading live `TenkeyPopup._InputList` bounds with calibrated NDS fallback.
 

@@ -1484,7 +1484,7 @@ local function compute_custom_pad_mask()
         elseif (state.frame_count - state.last_minigame_frame) <= 2 and state.minigame_hit then
             stylus_owns_m1 = true
             stylus_owns_m2 = cfg.right_click_cancel
-        elseif cfg.enable_rr3_subscreen_touch and state.in_sub and state.frame_count - (state.rr3_list_frame or -100) <= 1 then
+        elseif cfg.enable_rr3_subscreen_touch and state.in_sub and state.frame_count - (state.rr3_cancel_frame or -100) <= 1 then
             stylus_owns_m1 = true
             stylus_owns_m2 = cfg.right_click_cancel
         elseif cfg.enable_rr3_subscreen_touch and (state.rr3_touch_hit ~= nil or finger_active or numkey_active) then
@@ -1865,7 +1865,7 @@ local function poll_mouse_and_screen()
     -- The list handlers run after pad sampling. Claim the raw wheel here
     -- so a single notch cannot also trigger a multi-frame menu key binding.
     local list = state.scroll_list
-    if type(list) == "function" then list = list(main_x) end
+    if type(list) == "function" then list = list(main_x, nx) end
     kb_state.scroll_steps = 0
     local inside, lx, ly = in_main, main_x, main_y
     if list and list.sub then inside, lx, ly = in_sub, nx, ny end
@@ -3197,14 +3197,16 @@ local function probe_rr3_subpopup_special_indices(sub_popup)
 end
 
 local function handle_rr3_numkey_instance(pop)
+    local tenkey = safe_field(pop, "_Tenkey")
+    if tenkey and not is_gui_visible(tenkey) then return false end
     state.last_rr3_numkey_frame = state.frame_count
+    state.rr3_cancel_frame = state.frame_count
     if state.active_game == "None" then state.active_game = "RR3" end
 
-    local boxes, hit = build_rr3_numkey_boxes(pop)
+    local boxes, hit = rr3_ui.build_numkey_boxes(pop)
     rr3_numkey_state.boxes = boxes
     rr3_numkey_state.hit = hit
 
-    local tenkey = safe_field(pop, "_Tenkey")
     if hit and should_hover_move_cursor() then
         local cur = safe_field(pop, "_CurrentIndex")
         if cur ~= hit.idx then
@@ -3226,6 +3228,7 @@ local function handle_rr3_numkey_instance(pop)
         state.pending_rclick = false
         inject_dialog_key(KEY_B, nil)
     end
+    return true
 end
 
 local function handle_rr3_subpopup_wait(sub_popup)
@@ -3264,8 +3267,10 @@ local function handle_rr3_subpopup_wait(sub_popup)
             if pop then
                 -- If a 10-key passcode popup is active, let dedicated numkey handler process its 12 keys
                 local ok_td, ptd = pcall(function() return pop:get_type_definition() end)
-                if ok_td and td_rr3_pop_numkey and ptd == td_rr3_pop_numkey then
-                    handle_rr3_numkey_instance(pop)
+                if ok_td and td_rr3_pop_numkey and ptd == td_rr3_pop_numkey and handle_rr3_numkey_instance(pop) then
+                    -- The keypad owns the popup layer, including gaps between keys.
+                    state.rr3_touch_hitboxes, state.rr3_touch_hit = {}, nil
+                    return
                 end
 
                 local m_touch = safe_field(pop, "mTouch")
@@ -3361,6 +3366,7 @@ end
 
 local function handle_rr3_subpopup_menu_main(sub_popup)
     if not cfg.enabled or not cfg.enable_rr3_subscreen_touch then return end
+    if state.last_rr3_numkey_frame == state.frame_count then return end
     rr3_diag.sub_popup_menu_calls = rr3_diag.sub_popup_menu_calls + 1
 
     local main_menu = safe_field(sub_popup, "_MainMenu")
@@ -3452,6 +3458,7 @@ local function handle_rr3_subpopup_menu_main(sub_popup)
     state.rr3_touch_hit = hit_box
     state.rr3_subscrn_active = true
     state.last_rr3_sub_frame = state.frame_count
+    state.rr3_cancel_frame = state.frame_count
     state.active_game = "RR3"
 
     local mem_pop = safe_field(sub_popup, "member_popup")
@@ -3613,7 +3620,7 @@ local NUMKEY_LABELS = {
     [10] = "BS", [11] = "OK",
 }
 
-local function build_rr3_numkey_boxes(pop_numkey)
+function rr3_ui.build_numkey_boxes(pop_numkey)
     local boxes = {}
     local hit_box = nil
     local eng = 1
@@ -5147,6 +5154,12 @@ end
 do
     local drag
     function rr3_ui.list_input(boxes, add, layout, dir, limit, top, always_page, visible_rows)
+        -- Both screens share the same pad, even when a menu updates behind a prompt.
+        if state.in_choice_dialog or state.in_dialog_wait then
+            drag, state.scroll_list, kb_state.scroll_steps = nil, nil, 0
+            state.rr3_touch_hitboxes, state.rr3_touch_hit = {}, nil
+            return
+        end
         if layout and (limit > 0 or always_page) then
             add("key", KEY_L, {layout.x,layout.up,88,96}, "PgUp")
             add("key", KEY_R, {layout.x,layout.down,88,96}, "PgDn")
@@ -5163,10 +5176,11 @@ do
         local hit = boxes.hit
         state.rr3_touch_hitboxes, state.rr3_touch_hit = boxes, hit
         state.rr3_subscrn_active, state.active_game = true, "RR3"
-        state.last_rr3_sub_frame, state.rr3_list_frame = state.frame_count, state.frame_count
+        state.last_rr3_sub_frame, state.rr3_cancel_frame = state.frame_count, state.frame_count
 
-        local steps = layout and state.scroll_list == layout and kb_state.scroll_steps or 0
-        state.scroll_list, state.scroll_frame = layout, state.frame_count
+        local wheel = layout and (layout.wheel or layout)
+        local steps = wheel and state.scroll_list == wheel and kb_state.scroll_steps or 0
+        state.scroll_list, state.scroll_frame = wheel, state.frame_count
         kb_state.scroll_steps = 0
         if not state.in_sub or state.clicks_blocked_by_ui or rebind.active then drag = nil return end
         if cfg.right_click_cancel and state.pending_rclick then
@@ -5177,6 +5191,8 @@ do
         end
         local click = state.pending_lclick
         if click then state.pending_lclick = false end
+        -- A simultaneous wheel tick must not change the item under a click.
+        if click and hit then steps = 0 end
         if drag and (click or layout ~= drag.layout or dir ~= drag.dir or state.frame_count - drag.frame > 1) then drag = nil end
         local focus = hit and (click or should_hover_move_cursor())
         if layout and limit > 0 and (drag or (click and hit and hit.kind == "track")) then
@@ -5381,6 +5397,16 @@ function rr3_ui.install_menu_lists()
             end
             add("key", KEY_Y, {688,1013,270,80}, "Noise")
             add("key", KEY_X, {976,1013,270,80}, "Noise Card")
+        elseif mode == "ranking" then
+            if not is_gui_visible(safe_field(f, "_GuiRanking")) then return end
+            -- Only the dimmed margins dismiss the ranking. Leave the table inert.
+            add("key", KEY_B, {720,67.5,1440,135}, "Back")
+            add("key", KEY_B, {720,1012.5,1440,135}, "Back")
+            add("key", KEY_B, {40,540,80,810}, "Back")
+            add("key", KEY_B, {1395,540,90,810}, "Back")
+            local hit, click = rr3_ui.list_input(boxes, add)
+            if click and hit then inject_dialog_key(KEY_B, nil) end
+            return
         elseif mode == "record" then
             gui, layout = safe_field(f, "_GuiRecord"), record
             list, top_field, sel_field = f, "mListTopIdx", "mListSelIdx"
@@ -5481,8 +5507,213 @@ function rr3_ui.install_menu_lists()
     hook("Item", "moveSelect", "item")
     hook("Rockman", "moveSelect", "rockman")
     hook("Record", "moveSelect", "record")
+    hook("Record", "moveRank", "ranking")
 end
 rr3_ui.install_menu_lists()
+
+-- SF3 character menus. Only own the pointer while the corresponding selection is active.
+function rr3_ui.install_character_menus()
+    local function hook(screen, method, field, handle)
+        install_hook("app.rr3.cSub"..screen, method, function(args)
+            if not cfg.enabled or not cfg.enable_rr3_subscreen_touch then return end
+            local f = sdk.to_managed_object(args[2])
+            local m = screen == "WBFile" and f or safe_field(f, "mMember")
+            local gui = safe_field(f, field)
+            if m and is_gui_visible(gui) then handle(f, m, gui) end
+        end, function(retval) return retval end)
+    end
+
+    hook("Brother", "moveBrotherNormalSelect", "_BrotherMenu", function(f, m, gui)
+        local history = safe_field(m, "mHistry")
+        local current = safe_field(history, "SelNo")
+        if not current then return end
+        local boxes, add = rr3_ui.list_boxes()
+        add("Brother", 66, {720,570,250,296}, "Self")
+        for i=0,5 do
+            add("Brother", 67+i, {i<3 and 241 or 1198,279+309*(i%3),448,296}, "Brother "..(i+1))
+        end
+        if current ~= 66 then
+            add("key", KEY_Y, {720,166,397,78}, "Satellite Server")
+            add("key", KEY_X, {720,269,397,78}, "Change Brother")
+        end
+        add("key", KEY_B, {720,1001,266,76}, "Exit")
+        local hit, click, focus = rr3_ui.list_input(boxes, add)
+        if not focus then return end
+        if hit.kind == "key" then
+            if click then inject_dialog_key(hit.idx, nil) end
+            return
+        end
+        if current ~= hit.idx then
+            if not safe_set_field(history, "SelNo", hit.idx) then return end
+            safe_call(f, "setCursor")
+        end
+        if click then inject_dialog_key(KEY_A, nil) end
+    end)
+
+    local profile = {sub=true, left=5, arrow=245, top=16, bottom=185}
+    local function profile_input(f, mine)
+        local upper = safe_call(f, "isUpPageNow")
+        if upper == nil then return end
+        local boxes, add = rr3_ui.list_boxes()
+        if upper then
+            if mine then
+                add("key", KEY_Y, {729,43,266,76}, "Rezon Card")
+                add("key", KEY_X, {1008,43,266,76}, "White Card")
+            end
+            add("key", KEY_B, {1287,43,266,76}, "Exit")
+            add("key", KEY_R, {1350,990,96,106}, "PgDn")
+        else
+            add("key", KEY_B, {1112,872,267,76}, "Exit")
+            add("key", KEY_L, {1350,73,96,106}, "PgUp")
+        end
+        local hit, click, _, steps = rr3_ui.list_input(boxes, add, profile, 0, 0, 0)
+        if click and hit then inject_dialog_key(hit.idx, nil)
+        elseif steps and ((upper and steps > 0) or (not upper and steps < 0)) then
+            inject_dialog_key(upper and KEY_R or KEY_L, nil)
+        end
+    end
+    hook("WBFile", "moveSelect", "_ProfileMenu", function(f) profile_input(f, true) end)
+    hook("WBFile", "moveMainBrother", "_ProfileMenu", function(f)
+        -- RNO_BRO_SEL follows the greeting and excludes page transitions.
+        local rno = safe_field(f, "mRno")
+        if rno and #rno > 0 and safe_field(rno[0], "m_value") == 2 then profile_input(f, false) end
+    end)
+
+    local ability = {sub=true, left=2, arrow=137, top=33, bottom=137, x=769, up=238, down=711, track_top=298, track_bottom=652}
+    local equip = {sub=true, left=163, arrow=246, top=36, bottom=123, x=1384, up=253, down=641, track_top=314, track_bottom=586}
+    -- Sample the new column even when the wheel and pointer move in the same frame.
+    local function column_at(_, x) return (x or 0) >= 157 and equip or ability end
+    ability.wheel, equip.wheel = column_at, column_at
+    hook("Ability", "moveSelect", "_Ability", function(f, m, gui)
+        local lists, active = safe_field(m, "mListData"), safe_field(m, "mActiveDir")
+        if not lists or #lists < 2 or (active ~= 0 and active ~= 1) then return end
+        local boxes, add = rr3_ui.list_boxes()
+        local info = safe_field(m, "mInfoShow")
+        local layout = column_at(nil, state.nds_x)
+        local dir = layout == equip and 1 or 0
+        if info and dir ~= active then layout = nil end
+        for side=0,1 do
+            if not info or side == active then
+                local count, top = safe_field(lists[side], "DataNum"), safe_field(lists[side], "TopIdx")
+                if not count or not top then return end
+                for i=0,math.min(5, count-top)-1 do
+                    local rect = side == 0 and {358,241+119*i,684,97} or {1119,271+90*i,383,78}
+                    add("Row", i, rect, (side == 0 and "Ability " or "Equip ")..(top+i+1))
+                end
+            end
+        end
+        add("key", KEY_B, {167,1001,267,76}, "Exit")
+        add("key", KEY_Y, {462,1001,268,76}, "Info")
+        add("key", KEY_X, {757,1001,267,76}, "Sort")
+        add("key", KEY_START, {167,905,267,76}, "Remove All")
+        local list = lists[dir]
+        local count, top, sel = safe_field(list, "DataNum"), safe_field(list, "TopIdx"), safe_field(list, "SelIdx")
+        if not count or not top or not sel then return end
+        local limit = math.max(0, count-5)
+        local hit, click, focus, steps, dragging = rr3_ui.list_input(boxes, add, layout, dir, limit, top, false, 5)
+        if not steps then return end
+        if click and hit and hit.kind == "key" then
+            if dir ~= active and (hit.idx == KEY_L or hit.idx == KEY_R) then safe_call(f, "setActiveList", dir) end
+            inject_dialog_key(hit.idx, nil)
+            return
+        end
+        local row = hit and hit.kind == "Row"
+        if not layout or count == 0 or not (steps ~= 0 or dragging or (focus and row)) then return end
+        -- Confirm the row that was visible at mouse-down if a wheel event arrived with it.
+        local start = click and top or math.max(0, math.min(limit, top+steps))
+        local slot = math.max(0, math.min(4, sel-top))
+        if row and (focus or cfg.hover_moves_cursor) and not dragging then slot = hit.idx end
+        if not click and limit == 0 and steps ~= 0 then slot = math.max(0, sel+steps) end
+        local index = math.min(count-1, start+slot)
+        if dir ~= active or top ~= start or sel ~= index then
+            local data = safe_field(list, "Ability")
+            local id = data and index < #data and safe_field(data[index], "Id")
+            if not id or not safe_set_field(list, "TopIdx", start) or not safe_set_field(list, "SelIdx", index) then return end
+            if dir ~= active then safe_call(f, "setActiveList", dir) end
+            local prefix = dir == 0 and "Ability" or "Equip"
+            if start ~= top then
+                safe_call(gui, "update"..prefix.."ScrollOffset", start)
+                safe_call(gui, "update"..prefix.."List", list, safe_field(f, "mAbilityInfo"))
+            end
+            safe_call(gui, "set"..prefix.."SelectedIndex", index)
+            safe_call(f, "setInfoAbilityId", id)
+        end
+        if click and row and safe_field(m, "mActiveDir") == dir then inject_dialog_key(KEY_A, nil) end
+    end)
+
+    hook("Ability", "moveSort", "_Ability", function(f, m, gui)
+        local boxes, add = rr3_ui.list_boxes()
+        for i=0,2 do add("Sort", i, {1106,177+i*90,438,77}, "Sort "..(i+1)) end
+        local hit, click, focus = rr3_ui.list_input(boxes, add)
+        if focus and safe_set_field(m, "mSortCur", hit.idx) then
+            safe_call(gui, "setSortSelectedIndex", hit.idx)
+            if click then inject_dialog_key(KEY_A, nil) end
+        end
+    end)
+
+    local weapon = {sub=true, left=125, arrow=241, top=27, bottom=105}
+    local function warrock()
+        local boxes, add = rr3_ui.list_boxes()
+        add("key", KEY_B, {1270,642,268,76}, "Exit")
+        return boxes, add
+    end
+    hook("Warrock", "moveSelMenu", "_ScreenGUI", function()
+        local boxes, add = warrock()
+        add("Menu", 0, {470,893,329,83}, "Change Equipment")
+        add("Menu", 1, {470,983,329,83}, "Cancel")
+        local hit, click, focus = rr3_ui.list_input(boxes, add)
+        if not focus then return end
+        if hit.kind == "key" or (click and hit.idx == 1) then
+            if click then inject_dialog_key(KEY_B, nil) end
+            return
+        end
+        -- The inline prompt keeps its live cursor in MsgTalk, not in menu history.
+        if not fn_get_rr_text then return end
+        local ok, manager = pcall(function() return fn_get_rr_text:call(nil) end)
+        local players = ok and safe_field(manager, "_MessagePlayer")
+        local player = players and #players > 1 and players[1]
+        if not player then return end
+        local talk = safe_field(player, "_MsgTalk")
+        local row = safe_field(talk, "mSelItemCurY")
+        if row == nil then return end
+        if click then
+            if safe_set_field(talk, "mSelItemCurY", hit.idx) then inject_dialog_key(KEY_A, nil) end
+        elseif row ~= hit.idx then
+            -- Let the game move the inline arrow along with the selection.
+            inject_dialog_key(hit.idx == 1 and KEY_DOWN or KEY_UP, nil)
+        end
+    end)
+    hook("Warrock", "moveSelWeapon", "_ScreenGUI", function()
+        local boxes, add = warrock()
+        add("key", KEY_LEFT, {750,228,86,86}, "Previous")
+        add("key", KEY_RIGHT, {1351,228,86,86}, "Next")
+        add("key", KEY_A, {1049,228,490,104}, "Equip")
+        local hit, click, _, steps = rr3_ui.list_input(boxes, add, weapon, 0, 0, 0)
+        if click and hit then inject_dialog_key(hit.idx, nil)
+        elseif steps and steps ~= 0 then inject_dialog_key(steps < 0 and KEY_LEFT or KEY_RIGHT, nil) end
+    end)
+
+    local noise = {sub=true, left=18, arrow=244, top=22, bottom=161}
+    hook("LagNoise", "moveSelect", "_NoisedCardView", function(f, m, gui)
+        local count, sel = safe_field(m, "mListMax"), safe_field(m, "mListSel")
+        if not count or not sel then return end
+        local boxes, add = rr3_ui.list_boxes()
+        add("key", KEY_B, {236,1001,268,76}, "Exit")
+        for i=0,math.min(count,5)-1 do add("Row", i, {759,207+i*156,1295,148}, "Noise Card "..(i+1)) end
+        local hit, click, focus, steps = rr3_ui.list_input(boxes, add, noise, 0, 0, 0)
+        if not steps then return end
+        if click and hit and hit.kind == "key" then inject_dialog_key(KEY_B, nil) return end
+        if count == 0 or not (focus and hit.kind == "Row" or steps ~= 0) then return end
+        local index = hit and hit.idx
+        if steps ~= 0 and not (click and hit) then index = math.max(0, math.min(count-1, sel+steps)) end
+        if index ~= sel then
+            if not safe_set_field(m, "mListSel", index) then return end
+            safe_call(gui, "setCardListIndex", index)
+        end
+        if click and hit then inject_dialog_key(KEY_A, nil) end
+    end)
+end
+rr3_ui.install_character_menus()
 
 install_hook("app.rr3.cSubControl", "move",
     function(args)
