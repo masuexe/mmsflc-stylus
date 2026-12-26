@@ -4086,12 +4086,12 @@ do
             end
         end
 
-        local function menu_selection(screen, index, gui, method)
+        local function menu_selection(screen, index, gui, method, gui_index)
             if not index then return end
             local history = safe_field(safe_field(screen, "mMember"), "mHistry")
             if safe_field(history, "SelNo") ~= index and (state.pending_lclick or should_hover_move_cursor()) then
                 if not safe_set_field(history, "SelNo", index) then return end
-                safe_call(safe_field(screen, gui), method, index)
+                safe_call(safe_field(screen, gui), method, gui_index or index)
             end
             button(screen, true, KEY_A)
         end
@@ -4133,12 +4133,74 @@ do
             menu_selection(screen, index, "_BrotherMenu", "setSelectedIndex")
         end, function(retval) return retval end)
 
+        -- cSubMyPage.CURSOR_ID. The four favorite cards share one selection.
+        local function my_page_target(x, y)
+            if x >= 16 and x <= 72 and y >= 24 and y <= 90 then return 0 end
+            if x >= 76 and x <= 242 and y >= 32 and y <= 52 then return 1 end
+            if x >= 15 and x <= 110 and y >= 104 and y <= 169 then return 2 end
+            if x >= 134 and x <= 216 and y >= 111 and y <= 133 then return 3 end
+            if y >= 147 and y <= 169 then
+                if x >= 120 and x <= 170 then return 4 end
+                if x >= 177 and x <= 227 then return 5 end
+            end
+        end
+
         install_hook("app.rr2.cSubMyPage", "main", function(args)
+            -- The page stays active behind greetings and Secret dialogue.
+            if state.in_dialog_wait or state.in_choice_dialog then return end
             local screen = active_screen(args)
             local page = safe_field(screen, "mMember")
             if safe_field(page, "mRno") ~= 0 or safe_field(page, "mRno2") ~= 0 then return end
             local _, inside, _, _, x, y = get_screen_mouse_coords(0)
-            exit_button(screen, inside, x, y, 64, 180)
+            if not inside then return end
+            local view = safe_field(screen, "_MyPageView")
+            local kind = safe_field(page, "mType")
+            local player = kind == 0
+            if not player and kind ~= 3 then
+                exit_button(screen, inside, x, y, 64, 180)
+                return
+            end
+            local page_type = player and "isPlPageChangeType" or "isNpcPageChangeType"
+            local profile = safe_call(view, page_type, 1)
+            -- Only accept input on a settled page, not during the slide animation.
+            if not profile and not safe_call(view, page_type, 0) then return end
+            if exit_button(screen, inside, x, y, 64, profile and 170 or 180) then return end
+            local show_profile = not profile and x >= 200 and x <= 252 and y >= 170 and y <= 187
+            if not player then
+                -- Story partners have a single Secret button and a read-only profile.
+                if profile or button(screen, show_profile, KEY_DOWN) then return end
+                button(screen, x >= 148 and x <= 202 and y >= 146 and y <= 170, KEY_A)
+                return
+            end
+            if show_profile or (profile and x >= 236 and x <= 252 and y >= 6 and y <= 23) then
+                track_pointer(true)
+                if not state.pending_lclick then return end
+                state.pending_lclick = false
+                -- The slide changes the view only. Keep keyboard selection in sync.
+                local history = safe_field(page, "mHistry")
+                if profile then
+                    local previous = safe_call(safe_field(view, "_PlMypageList"), "get_SelectedIndex")
+                        or safe_field(page, "mSelNoKeep") or 0
+                    safe_call(screen, "changeMainScrn")
+                    safe_set_field(history, "SelNo", previous)
+                    safe_call(view, "setPlSelectedIndex", previous)
+                else
+                    safe_set_field(page, "mSelNoKeep", safe_field(history, "SelNo"))
+                    safe_call(screen, "changeProFileScrn")
+                    safe_set_field(history, "SelNo", 6)
+                    safe_call(view, "setPlProfileSelectedIndex", 0)
+                end
+                return
+            end
+            if profile then
+                if x >= 44 and x <= 214 and y >= 38 and y < 156 and (y - 38) % 24 < 22 then
+                    -- Profile cursor IDs start at 6, but the GUI expects a zero-based UInt32.
+                    local row = math.floor((y - 38) / 24)
+                    menu_selection(screen, 6 + row, "_MyPageView", "setPlProfileSelectedIndex", row)
+                end
+                return
+            end
+            menu_selection(screen, my_page_target(x, y), "_MyPageView", "setPlSelectedIndex")
         end, function(retval) return retval end)
 
         install_hook("app.rr2.cSubWarrock", "moveMenuSel", function(args)
@@ -4254,6 +4316,56 @@ do
             end
             return math.max(0, math.min(last, target)) * cols, wheel
         end
+
+        local icon_grid = {left = 33, top = 39, bottom = 160, cols = 5, rows = 3, arrow = 217.5, up = 58, down = 141}
+
+        local function icon_slot(x, y)
+            local dx, dy = x - icon_grid.left, y - icon_grid.top
+            local col, row = math.floor(dx / 35), math.floor(dy * 3 / 124)
+            if col < 0 or col >= icon_grid.cols or row < 0 or row >= icon_grid.rows then return end
+            if dx - col * 35 < 32 and dy - row * 124 / 3 < 38.5 then
+                return row * icon_grid.cols + col
+            end
+        end
+
+        install_hook("app.rr2.cSubMyIconSelect", "moveSelect", function(args)
+            local screen = active_screen(args)
+            if not screen then drag = nil; return end
+            local _, inside, _, _, x, y = get_screen_mouse_coords(0)
+            if exit_button(screen, inside, x, y, 128, 183, "clickExitBtn") then return end
+            local grid = icon_grid
+            local view = safe_field(screen, "_FaceSelectMenu")
+            -- _FaceIndexes only covers loaded rows. The resource array includes every slot except the trailing gap.
+            local count = safe_call(safe_field(screen, "_HighresUVResources"), "get_Length")
+            local top = safe_call(view, "getCurrentTopIndex", grid.cols)
+            if not count or count <= 0 or not top then return end
+            local first = top * grid.cols
+            local target, wheel = scroll_target(grid, first, count, x, y, inside)
+            if not target and inside and math.abs(x - grid.arrow) <= 8 then
+                if button(screen, math.abs(y - grid.up) <= 9, "clickToLBtn")
+                    or button(screen, math.abs(y - grid.down) <= 9, "clickToRBtn") then return end
+            end
+            local slot = inside and icon_slot(x, y)
+            local hit = slot and (target or first) + slot < count
+            if hit then track_pointer(true) end
+            if not target and not (hit and (state.pending_lclick or should_hover_move_cursor())) then return end
+
+            -- mSelNo holds the equipped portrait. Only move the browsing cursor.
+            local history = safe_field(safe_field(screen, "mMember"), "mHistry")
+            local col, row = safe_field(history, "SelNo_X"), safe_field(history, "SelNo_Y")
+            if not col or not row then return end
+            if target and not (wheel and cfg.hover_moves_cursor and hit) then
+                slot = (row - top) * grid.cols + col
+            end
+            local index = math.min(count - 1, (target or first) + slot)
+            local cx, cy = index % grid.cols, index // grid.cols
+            if cx ~= col or cy ~= row then
+                if not safe_set_field(history, "SelNo_X", cx) or not safe_set_field(history, "SelNo_Y", cy) then return end
+            end
+            if target and target ~= first then safe_call(view, "updateGridOffset", target // grid.cols) end
+            if cx ~= col or cy ~= row or (target and target ~= first) then safe_call(screen, "viewCursor") end
+            if not target then button(screen, hit, "clickMyIconBtn") end
+        end, function(retval) return retval end)
 
         -- Only the idle item handlers accept these keys. Dialogs keep their own input.
         local function item_controls(args, tab)
