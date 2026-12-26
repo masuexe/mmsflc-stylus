@@ -1484,7 +1484,7 @@ local function compute_custom_pad_mask()
         elseif (state.frame_count - state.last_minigame_frame) <= 2 and state.minigame_hit then
             stylus_owns_m1 = true
             stylus_owns_m2 = cfg.right_click_cancel
-        elseif cfg.enable_rr3_subscreen_touch and state.in_sub and state.frame_count - (state.rr3_card_list_frame or -100) <= 1 then
+        elseif cfg.enable_rr3_subscreen_touch and state.in_sub and state.frame_count - (state.rr3_list_frame or -100) <= 1 then
             stylus_owns_m1 = true
             stylus_owns_m2 = cfg.right_click_cancel
         elseif cfg.enable_rr3_subscreen_touch and (state.rr3_touch_hit ~= nil or finger_active or numkey_active) then
@@ -5130,15 +5130,77 @@ install_hook("app.rr3.cSubPopup", "moveMenuMain",
     function(retval) return retval end
 )
 
+-- All SF3 list screens share pointer ownership, wheel sampling and thumb dragging.
+function rr3_ui.list_boxes()
+    local boxes = {}
+    local function add(kind, idx, rect, label)
+        local x, y, w, h = rr3_ui.fixed_rect(rect)
+        if not x then return end
+        local b = {kind=kind, idx=idx, x=x, y=y, w=w, h=h, label=label,
+            hit=state.in_sub and point_in_rect(pointer.x, pointer.y, x, y, w, h)}
+        boxes[#boxes+1] = b
+        if b.hit then boxes.hit = b end
+    end
+    return boxes, add
+end
+
+do
+    local drag
+    function rr3_ui.list_input(boxes, add, layout, dir, limit, top, always_page, visible_rows)
+        if layout and (limit > 0 or always_page) then
+            add("key", KEY_L, {layout.x,layout.up,88,96}, "PgUp")
+            add("key", KEY_R, {layout.x,layout.down,88,96}, "PgDn")
+        end
+        local first, span, half
+        if layout and limit > 0 then
+            -- Menu thumbs grow when fewer rows are off screen. Cards use a fixed thumb.
+            local y = layout.track_top
+            local height = layout.track_bottom-y
+            half = visible_rows and math.max(58, height*visible_rows/(visible_rows+limit)/2) or 58
+            first, span = y+half, height-2*half
+            add("track", 0, {layout.x,y+height/2,88,height}, "Scroll")
+        end
+        local hit = boxes.hit
+        state.rr3_touch_hitboxes, state.rr3_touch_hit = boxes, hit
+        state.rr3_subscrn_active, state.active_game = true, "RR3"
+        state.last_rr3_sub_frame, state.rr3_list_frame = state.frame_count, state.frame_count
+
+        local steps = layout and state.scroll_list == layout and kb_state.scroll_steps or 0
+        state.scroll_list, state.scroll_frame = layout, state.frame_count
+        kb_state.scroll_steps = 0
+        if not state.in_sub or state.clicks_blocked_by_ui or rebind.active then drag = nil return end
+        if cfg.right_click_cancel and state.pending_rclick then
+            drag = nil
+            state.pending_lclick, state.pending_rclick = false, false
+            inject_dialog_key(KEY_B, nil)
+            return
+        end
+        local click = state.pending_lclick
+        if click then state.pending_lclick = false end
+        if drag and (click or layout ~= drag.layout or dir ~= drag.dir or state.frame_count - drag.frame > 1) then drag = nil end
+        local focus = hit and (click or should_hover_move_cursor())
+        if layout and limit > 0 and (drag or (click and hit and hit.kind == "track")) then
+            local y = state.nds_y * BASE_SCREEN_H / NDS_H
+            if not drag then
+                local offset = y - (first + span*top/limit)
+                drag = {layout=layout, dir=dir, offset=math.abs(offset) <= half and offset or 0}
+            end
+            drag.frame = state.frame_count
+            steps = math.floor((y-first-drag.offset)*limit/span+0.5) - top
+            if not pointer.down then drag = nil end
+            return hit, false, false, steps, true
+        end
+        return hit, click, focus, steps, false
+    end
+end
+
 -- Battle Cards and Library share five-row lists with pad navigation.
 function rr3_ui.install_card_lists()
     -- Wheel bounds are DS coordinates. The scrollbar and buttons use GUI pixels.
-    -- first and last are the thumb centres at the ends of the track.
-    local preview = {sub=true, left=117, arrow=247, top=20, bottom=175, x=1390, up=225, down=848, first=350, last=726}
-    local folder = {sub=true, left=117, arrow=247, top=20, bottom=175, x=1387, up=225, down=862, first=350, last=738}
-    local box = {sub=true, left=10, arrow=126, top=20, bottom=175, x=711, up=225, down=862, first=350, last=738}
-    local library = {sub=true, left=126, arrow=243, top=22, bottom=174, x=1368, up=220, down=882, first=345, last=755}
-    local drag
+    local preview = {sub=true, left=117, arrow=247, top=20, bottom=175, x=1390, up=225, down=848, track_top=292, track_bottom=784}
+    local folder = {sub=true, left=117, arrow=247, top=20, bottom=175, x=1387, up=225, down=862, track_top=292, track_bottom=796}
+    local box = {sub=true, left=10, arrow=126, top=20, bottom=175, x=711, up=225, down=862, track_top=292, track_bottom=796}
+    local library = {sub=true, left=126, arrow=243, top=22, bottom=174, x=1368, up=220, down=882, track_top=287, track_bottom=813}
 
     local function handle(f, mode)
         if not cfg.enabled or not cfg.enable_rr3_subscreen_touch then return end
@@ -5167,15 +5229,7 @@ function rr3_ui.install_card_lists()
         local top = safe_field(list, "TopIdx") or 0
         local selected = safe_field(list, selection) or 0
 
-        local boxes, hit = {}, nil
-        local function add(kind, idx, rect, label)
-            local x, y, w, h = rr3_ui.fixed_rect(rect)
-            if not x then return end
-            local b = {kind=kind, idx=idx, x=x, y=y, w=w, h=h, label=label,
-                hit=state.in_sub and point_in_rect(pointer.x, pointer.y, x, y, w, h)}
-            boxes[#boxes+1] = b
-            if b.hit then hit = b end
-        end
+        local boxes, add = rr3_ui.list_boxes()
         if browsing then
             if dir > 0 then add("key", KEY_LEFT, {70,51,88,86}, "Previous") end
             if dir < 2 then add("key", KEY_RIGHT, {1375,51,88,86}, "Next") end
@@ -5214,44 +5268,10 @@ function rr3_ui.install_card_lists()
         end
         local limit = math.max(0, count-5)
         -- GIGA still has page buttons even when every card fits on screen.
-        if layout and (limit > 0 or browsing) then
-            add("key", KEY_L, {layout.x,layout.up,88,96}, "PgUp")
-            add("key", KEY_R, {layout.x,layout.down,88,96}, "PgDn")
-        end
-        if layout and limit > 0 then
-            add("track", 0, {layout.x,(layout.first+layout.last)/2,88,layout.last-layout.first+116}, "Scroll")
-        end
-        state.rr3_touch_hitboxes, state.rr3_touch_hit = boxes, hit
-        state.rr3_subscrn_active, state.active_game = true, "RR3"
-        state.last_rr3_sub_frame, state.rr3_card_list_frame = state.frame_count, state.frame_count
-
-        local steps = layout and state.scroll_list == layout and kb_state.scroll_steps or 0
-        state.scroll_list, state.scroll_frame = layout, state.frame_count
-        kb_state.scroll_steps = 0
-        if not state.in_sub or state.clicks_blocked_by_ui or rebind.active then drag = nil return end
-        if cfg.right_click_cancel and state.pending_rclick then
-            drag = nil
-            state.pending_lclick, state.pending_rclick = false, false
-            inject_dialog_key(KEY_B, nil)
-            return
-        end
-        local click = state.pending_lclick
-        if click then state.pending_lclick = false end
-        if drag and (click or layout ~= drag.layout or dir ~= drag.dir or state.frame_count - drag.frame > 1) then drag = nil end
-        local focus = hit and (click or should_hover_move_cursor())
+        local hit, click, focus, steps, dragging = rr3_ui.list_input(boxes, add, layout, dir, limit, top, browsing)
+        if not steps then return end
         local old_top, old_selected = top, selected
-        if layout and limit > 0 and (steps ~= 0 or drag or (click and hit and hit.kind == "track")) then
-            local y = state.nds_y * BASE_SCREEN_H / NDS_H
-            local span = layout.last-layout.first
-            if not drag and click and hit and hit.kind == "track" then
-                local offset = y - (layout.first + span*top/limit)
-                drag = {layout=layout, dir=dir, offset=math.abs(offset) <= 58 and offset or 0}
-            end
-            if drag then
-                drag.frame = state.frame_count
-                steps = math.floor((y-layout.first-drag.offset)*limit/span+0.5) - top
-                if not pointer.down then drag = nil end
-            end
+        if layout and limit > 0 and (steps ~= 0 or dragging) then
             local next_top = math.max(0, math.min(limit, top+steps))
             local row = layout == preview and 0 or math.max(0, math.min(4, selected-top))
             if hit and hit.kind == "card" and cfg.hover_moves_cursor then row = hit.idx end
@@ -5304,6 +5324,165 @@ function rr3_ui.install_card_lists()
         function(retval) return retval end)
 end
 rr3_ui.install_card_lists()
+
+-- These FluentScrollList/Grid controls report content sizes that exclude parts
+-- of the button art. Use the visible slots and resolve indices from the live top.
+function rr3_ui.install_menu_lists()
+    local message = {sub=true, left=5, arrow=243, top=32, bottom=161, x=1369, up=234, down=849, track_top=299, track_bottom=785,
+        row={665,246,1208,104}, dy=118, exit={168,1000,270,80}}
+    local keyword = {sub=true, left=29, arrow=241, top=28, bottom=165, x=1358, up=202, down=880, track_top=270, track_bottom=810,
+        row={661,246,930,104}, dy=118, exit=message.exit}
+    local sub = {sub=true, left=11, arrow=230, top=45, bottom=105,
+        row={380,311,626,100}, dy=112, exit={191,690,270,80}}
+    local key = {sub=true, left=4, arrow=243, top=30, bottom=115, x=1368, up=218, down=601, track_top=287, track_bottom=532,
+        row={340,248,627,100}, dy=107, exit=sub.exit}
+    local rockman = {sub=true, left=99, arrow=241, top=27, bottom=165, x=1358, up=234, down=849, track_top=300, track_bottom=786,
+        row={918,202,660,70}, dy=74, exit={1262,1013,270,80}}
+    local record = {sub=true, left=15, arrow=247, top=20, bottom=176, x=1388, up=220, down=839, track_top=283, track_bottom=787,
+        row={697,221,1214,211}, dy=220, exit={868,1034,270,76}}
+
+    local function handle(f, mode)
+        if not cfg.enabled or not cfg.enable_rr3_subscreen_touch then return end
+        local gui, list, top_field, sel_field, count, layout
+        local m = safe_field(f, "mMember")
+        local boxes, add = rr3_ui.list_boxes()
+        local cols, capacity = 1, 6
+        local key_items = false
+
+        if mode == "message" then
+            gui, layout = safe_field(f, "_MessageMenu"), message
+            list, top_field, sel_field = safe_field(m, "mHistory"), "mListTop", "mListSel"
+            count = safe_field(m, "mListMax")
+        elseif mode == "keyword" or mode == "sort" then
+            gui, layout = safe_field(f, "_KeywordList"), keyword
+            m = safe_field(f, "member_keyword")
+            list, top_field, sel_field = m, "mListTop", "mListSel"
+            count = safe_field(m, "mListMax")
+        elseif mode == "item" then
+            gui = safe_field(f, "_ScreenGUI")
+            list = safe_field(m, "mHistory")
+            local tab = safe_field(list, "mListIdx")
+            if tab ~= 0 and tab ~= 1 then return end
+            key_items = tab == 1
+            local prefix = key_items and "mKeyItem" or "mSubItem"
+            top_field, sel_field = prefix.."Top", prefix.."Sel"
+            count = safe_field(m, prefix.."Max")
+            cols, capacity = 2, key_items and 8 or 6
+            layout = key_items and key or sub
+            -- Use the native page buttons. Left/right also navigate within a row.
+            if key_items then add("page", 3, {98,112,92,92}, "Sub Cards")
+            else add("page", 2, {1340,112,92,92}, "Key Items") end
+        elseif mode == "rockman" then
+            gui, layout = safe_field(f, "_ScreenGUI"), rockman
+            list, top_field, sel_field = f, "mListTop", "mListSelIdx"
+            count, capacity = safe_field(f, "mListNum"), 10
+            for i=0,math.min(5, safe_field(f, "mMenuNum") or 0)-1 do
+                add("Menu", i, {278,533+i*118,442,100}, "Menu "..(i+1))
+            end
+            add("key", KEY_Y, {688,1013,270,80}, "Noise")
+            add("key", KEY_X, {976,1013,270,80}, "Noise Card")
+        elseif mode == "record" then
+            gui, layout = safe_field(f, "_GuiRecord"), record
+            list, top_field, sel_field = f, "mListTopIdx", "mListSelIdx"
+            count, capacity = safe_field(f, "mListNum"), 4
+            add("key", KEY_Y, {574,1034,270,76}, "Info")
+        end
+        if not is_gui_visible(gui) or not count then return end
+        if mode == "sort" then
+            for i=0,2 do add("Sort", i, {313,232+90*i,442,78}, "Sort "..(i+1)) end
+            local hit, click, focus = rr3_ui.list_input(boxes, add, nil, mode, 0, 0)
+            if focus and safe_set_field(m, "mSortCur", hit.idx) then
+                safe_call(gui, "setSortMenuSelectedIndex", hit.idx)
+                if click then inject_dialog_key(KEY_A, nil) end
+            end
+            return
+        end
+
+        if mode == "keyword" then add("key", KEY_X, {462,1000,270,80}, "Sort") end
+        local first, selected = safe_field(list, top_field), safe_field(list, sel_field)
+        if not first or not selected then return end
+        add("key", KEY_B, layout.exit, "Exit")
+        local limit = layout.x and math.max(0, (count-capacity+cols-1)//cols) or 0
+        local top = first//cols
+        local r = layout.row
+        for i=0,math.min(capacity, count-first)-1 do
+            add("Row", i, {r[1]+(i%cols)*643,r[2]+(i//cols)*layout.dy,r[3],r[4]}, "Row "..(first+i+1))
+        end
+        local hit, click, focus, steps, dragging = rr3_ui.list_input(boxes, add, layout, mode, limit, top, false, capacity//cols)
+        if not steps then return end
+        if hit and hit.kind == "key" and click then
+            inject_dialog_key(hit.idx, nil)
+            return
+        end
+        if click and hit and hit.kind == "page" then
+            safe_call(f, "callbackTouch", hit.idx)
+            return
+        end
+        if focus and hit.kind == "Menu" then
+            local history = safe_field(f, "mHistory")
+            if safe_set_field(history, "mMenuSel", hit.idx) then
+                safe_call(gui, "setSelectedIndexMenu", hit.idx)
+                if click then inject_dialog_key(KEY_A, nil) end
+            end
+            return
+        end
+        if count == 0 then return end
+        local row = hit and hit.kind == "Row"
+        local start, index = first, selected
+        if steps ~= 0 or dragging then
+            if limit > 0 then
+                start = math.max(0, math.min(limit, top+steps))*cols
+                local slot = math.max(0, math.min(capacity-1, selected-first))
+                if row and cfg.hover_moves_cursor and not dragging then slot = hit.idx end
+                index = math.min(count-1, start+slot)
+            else
+                local next_row = math.max(0, math.min((count-1)//cols, selected//cols+steps))
+                index = math.min(count-1, next_row*cols+selected%cols)
+            end
+        elseif focus and row then
+            index = first+hit.idx
+        else
+            return
+        end
+
+        if first ~= start or selected ~= index then
+            if not safe_set_field(list, top_field, start) or not safe_set_field(list, sel_field, index) then return end
+            if mode == "message" then
+                safe_call(gui, "updateListOffset", start)
+                if first ~= start then safe_call(gui, "updateMessageList", m) end
+                safe_call(gui, "setSelectedIndex", index)
+            elseif mode == "keyword" then
+                safe_call(gui, "updateScrollOffset", start)
+                safe_call(gui, "setKeywordSelectedIndex", index)
+            elseif mode == "item" then
+                safe_set_field(m, key_items and "mKeyRedraw" or "mSubRedraw", 1)
+                safe_call(f, "setSelectInfo")
+            elseif mode == "rockman" then
+                safe_set_field(f, "mRedrawList", 1)
+                safe_call(gui, "updateList", start)
+                safe_call(gui, "setSelectedIndexList", index)
+            elseif mode == "record" then
+                safe_set_field(f, "mReqDrwaList", 1)
+                safe_call(gui, "updateBossList", start)
+                safe_call(gui, "setSelectedIndex", index)
+            end
+        end
+        if click and row and mode ~= "rockman" then inject_dialog_key(KEY_A, nil) end
+    end
+
+    local function hook(screen, method, mode)
+        install_hook("app.rr3.cSub"..screen, method,
+            function(args) handle(sdk.to_managed_object(args[2]), mode) end,
+            function(retval) return retval end)
+    end
+    hook("LogMail", "moveListSel", "message")
+    hook("Keyword", "moveListSel", "keyword")
+    hook("Keyword", "moveSort", "sort")
+    hook("Item", "moveSelect", "item")
+    hook("Rockman", "moveSelect", "rockman")
+    hook("Record", "moveSelect", "record")
+end
+rr3_ui.install_menu_lists()
 
 install_hook("app.rr3.cSubControl", "move",
     function(args)

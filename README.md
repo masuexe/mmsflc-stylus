@@ -16,6 +16,9 @@ Both **Mouse** and **Touchscreen** coexist cleanly in one unified pointer pipeli
 - **SF3 Universal SubScreens & Field Popups (`app.rr3.cSubscrnPrmTouch` / `cSubscrn.getTouchResult`)**: Unified Z-order hitbox bridge covering SF3 bottom-screen menus, Hunter-VG popups, tabs, and buttons across `cSubControl`.
 - **SF3 Battle Cards (`app.rr3.cSubFolder`)** supports folder selection, folder actions, card selection, sorting menus and Card Box filters. Use the wheel to scroll one row at a time, click the arrows to turn pages, or drag the scrollbar.
 - **SF3 Library (`app.rr3.cSubLibrary`)** supports switching between Standard, MEGA and GIGA, selecting cards to view their details, scrolling with the wheel, paging with the arrows and dragging the scrollbar.
+- **SF3 Message and Keywords** — Click a message or keyword to read it. Use Sort to change the keyword order. Scroll one row at a time with the wheel, click the page arrows or drag the scrollbar.
+- **SF3 Item** — Select an item in either column to see its description. Use the top arrows to switch between Sub Cards and Key Items. The wheel moves one row at a time.
+- **SF3 Rockman and defeat records** — Click a menu option on the left or scroll the parameters on the right. The defeat records list also supports the wheel, page arrows and scrollbar dragging.
 - **SF3 Fingerprint Scanner (`app.rr3.cSubscrnPopFinger`)**: Continuous hold-to-scan support for both Mouse hold and Touch hold.
 - **SF3 10-Key Passcode Keypad (`app.rr3.cSubscrnPopNumkey`)**: Direct tap/click keypad support (`0–9`, `BS`, `OK`) reading live `TenkeyPopup._InputList` bounds with calibrated NDS fallback.
 
