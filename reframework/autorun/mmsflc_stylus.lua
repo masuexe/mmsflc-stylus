@@ -3130,6 +3130,59 @@ local RR3_CTRL_KEYWORD          = 18
 local RR3_CTRL_MENU             = 20
 local RR3_CTRL_POPUP_CARD       = 26
 
+-- SF3 renders its buttons in a 1440x1080 GUI over the legacy DS touch map.
+-- Use the coloured faces, excluding the drop shadows and cursor highlights.
+local rr3_ui = {
+    keyword = {218, 1002, 388, 124},
+    menu = {1222, 1002, 388, 124}, -- also the Exit button
+    library_exit = {720, 1034, 266, 76},
+    noise = {280, 488, 410, 349},
+    badges = {PNL_Rezon = {184, 250}, PNL_School_Emblem = {224, 212}},
+}
+
+function rr3_ui.fixed_rect(rect)
+    local screen = get_screen_mouse_coords(1)
+    if not screen then return end
+    return rtt_rect_to_window(screen, BASE_SCREEN_W, BASE_SCREEN_H, rect[1], rect[2], rect[3], rect[4], 5)
+end
+
+-- GeneralPlate uses tiny touch markers for the badges. Only replace those
+-- whose visible artwork we know. Other plates keep their native touch map.
+function rr3_ui.badge_size(panel)
+    local group = safe_call(panel, "get_Child")
+    if safe_call(group, "get_Name") ~= "PNL_Plate_Type" then return end
+    local child = safe_call(group, "get_Child")
+    while child do
+        if safe_call(child, "get_ActualVisible") then
+            return rr3_ui.badges[safe_call(child, "get_Name")]
+        end
+        child = safe_call(child, "get_Next")
+    end
+end
+
+function rr3_ui.menu_item_rect(screen, rw, rh, item)
+    -- SimpleList.ItemSize describes the list slot, not the animated tile.
+    local bg = safe_call(safe_call(item, "get_Child"), "get_Child")
+    if safe_call(bg, "get_Name") ~= "tex_Bg" then bg = nil end
+    local gx, gy = read_vec(safe_call(bg, "get_GlobalPosition"))
+    if not gx then gx, gy = read_vec(safe_call(item, "get_GlobalPosition")) end
+    if not gx then return end
+    local w, h = read_size(safe_call(bg, "get_Size"))
+    if not w or w <= 12 or h <= 12 then w, h = 316, 226 end
+    -- The last 12 pixels on the right and bottom contain only shadow.
+    return rtt_rect_to_window(screen, rw, rh, gx - w / 2, gy - h / 2, w - 12, h - 12, 0)
+end
+
+function rr3_ui.exit_box(rect, kind)
+    local x, y, w, h = rr3_ui.fixed_rect(rect)
+    if not x then return end
+    return {
+        kind = kind, idx = -1, ctrl_id = 23, z = 100, label = "Exit",
+        x = x, y = y, w = w, h = h,
+        hit = state.in_sub and point_in_rect(pointer.x, pointer.y, x, y, w, h),
+    }
+end
+
 local function probe_rr3_subpopup_special_indices(sub_popup)
     if rr3_diag.indices_probed then return end
     rr3_diag.kw_idx = RR3_CTRL_KEYWORD
@@ -3181,16 +3234,19 @@ local function handle_rr3_subpopup_wait(sub_popup)
     local boxes = {}
     local best_hit = nil
 
-    local function consider_box(box)
+    local function add_box(kind, id, z, label, x, y, w, h, pop, idx)
+        if not x then return end
+        local box = {
+            kind = kind, ctrl_id = id, z = z, label = label,
+            pop = pop, pop_idx = idx or id,
+            x = x, y = y, w = w, h = h,
+            hit = point_in_rect(pointer.x, pointer.y, x, y, w, h),
+        }
         table.insert(boxes, box)
-        if box.hit then
-            if not best_hit then
-                best_hit = box
-            elseif cfg.rr3_touch_higher_z_on_top then
-                if box.z >= best_hit.z then best_hit = box end
-            else
-                if box.z <= best_hit.z then best_hit = box end
-            end
+        if box.hit and (not best_hit
+            or (cfg.rr3_touch_higher_z_on_top and z >= best_hit.z)
+            or (not cfg.rr3_touch_higher_z_on_top and z <= best_hit.z)) then
+            best_hit = box
         end
     end
 
@@ -3216,66 +3272,40 @@ local function handle_rr3_subpopup_wait(sub_popup)
                     if r > l and b > t then
                         local eng = safe_call(m_touch, "getEngineId")
                         if eng ~= 0 and eng ~= 1 then eng = 1 end
-                        local wx, wy, ww, wh = nds_rect_to_window(eng, l, t, r - l, b - t)
-                        if wx then
-                            local ctrl_id = safe_call(pop, "getCtrlId") or safe_call(m_touch, "getCtrlId") or 0
-                            local z = safe_field(m_touch, "zOrder") or 0
-                            local is_hit = point_in_rect(pointer.x, pointer.y, wx, wy, ww, wh)
-                            consider_box({
-                                kind = "popup",
-                                pop_idx = i,
-                                ctrl_id = ctrl_id,
-                                pop = pop,
-                                z = z,
-                                label = string.format("Pop[%d] ID:%d", i, ctrl_id),
-                                x = wx,
-                                y = wy,
-                                w = ww,
-                                h = wh,
-                                hit = is_hit,
-                            })
-
-                            -- Folder Switcher Up / Down Green Arrows on cSubscrnPopFolder
-                            if ok_td and td_rr3_pop_folder and ptd == td_rr3_pop_folder then
-                                local ax = (l + r) * 0.5 + 10.0
-                                local aw, ah = 42.0, 28.0
-                                if safe_field(pop, "mUpArrowEnable") == true then
-                                    local ux, uy, uw, uh = nds_rect_to_window(eng, ax - aw * 0.5, t - ah + 2.0, aw, ah)
-                                    if ux then
-                                        consider_box({
-                                            kind = "folder_arrow",
-                                            pop_idx = i,
-                                            ctrl_id = RR3_CTRL_FOLDER_MENU_UP,
-                                            pop = pop,
-                                            z = z + 20,
-                                            label = "FolderUp",
-                                            x = ux,
-                                            y = uy,
-                                            w = uw,
-                                            h = uh,
-                                            hit = point_in_rect(pointer.x, pointer.y, ux, uy, uw, uh),
-                                        })
-                                    end
-                                end
-                                if safe_field(pop, "mDownArrowEnable") == true then
-                                    local dx, dy, dw, dh = nds_rect_to_window(eng, ax - aw * 0.5, b - 2.0, aw, ah)
-                                    if dx then
-                                        consider_box({
-                                            kind = "folder_arrow",
-                                            pop_idx = i,
-                                            ctrl_id = RR3_CTRL_FOLDER_MENU_DOWN,
-                                            pop = pop,
-                                            z = z + 20,
-                                            label = "FolderDn",
-                                            x = dx,
-                                            y = dy,
-                                            w = dw,
-                                            h = dh,
-                                            hit = point_in_rect(pointer.x, pointer.y, dx, dy, dw, dh),
-                                        })
-                                    end
-                                end
+                        local ctrl_id = safe_call(pop, "getCtrlId") or safe_call(m_touch, "getCtrlId") or 0
+                        local z = safe_field(m_touch, "zOrder") or 0
+                        local label = string.format("Pop[%d] ID:%d", i, ctrl_id)
+                        local folder = ok_td and td_rr3_pop_folder and ptd == td_rr3_pop_folder
+                        local gui = safe_field(pop, folder and "_FolderPopup" or "_Plate")
+                        local panel = safe_field(gui, "_PanelAll")
+                        local screen = get_screen_mouse_coords(eng)
+                        local gx, gy = read_vec(safe_call(panel, "get_GlobalPosition"))
+                        local badge = not folder and rr3_ui.badge_size(panel)
+                        if screen and (folder or (badge and gx)) then
+                            local rw, rh = get_gui_rtt_size(gui)
+                            if not gx then
+                                -- Legacy folder touch origin is 80,16 DS units from the panel centre.
+                                gx, gy = (l + 80) * rw / NDS_W, (t + 16) * rh / NDS_H
                             end
+                            local function face(kind, id, name, depth, dx, dy, w, h)
+                                local x, y, width, height = rtt_rect_to_window(screen, rw, rh, gx + dx, gy + dy, w, h, 5)
+                                add_box(kind, id, depth, name, x, y, width, height, pop, i)
+                            end
+                            if folder then
+                                -- Offsets from FolderPopup._PanelAll, including the arrows' different vertical anchors.
+                                face("popup", ctrl_id, label, z, -10, -11, 728, 158)
+                                if safe_field(pop, "mUpArrowEnable") then
+                                    face("folder_arrow", RR3_CTRL_FOLDER_MENU_UP, "FolderUp", z + 20, -7, -198, 192, 126)
+                                end
+                                if safe_field(pop, "mDownArrowEnable") then
+                                    face("folder_arrow", RR3_CTRL_FOLDER_MENU_DOWN, "FolderDn", z + 20, -7, 183, 192, 126)
+                                end
+                            else
+                                face("popup", ctrl_id, label, z, 0, 0, badge[1], badge[2])
+                            end
+                        else
+                            local x, y, w, h = nds_rect_to_window(eng, l, t, r - l, b - t)
+                            add_box("popup", ctrl_id, z, label, x, y, w, h, pop, i)
                         end
                     end
                 end
@@ -3283,62 +3313,15 @@ local function handle_rr3_subpopup_wait(sub_popup)
         end
     end
 
-    -- 2. Bottom-bar buttons from _TopMenu (Keyword / Menu)
     local top_menu = safe_field(sub_popup, "_TopMenu")
-    if top_menu then
-        if safe_call(top_menu, "isKeywordButtonVisible") == true then
-            local wx, wy, ww, wh = nds_rect_to_window(1, 6.0, 162.0, 74.0, 26.0)
-            if wx then
-                consider_box({
-                    kind = "keyword",
-                    pop_idx = RR3_CTRL_KEYWORD,
-                    ctrl_id = RR3_CTRL_KEYWORD,
-                    z = 100,
-                    label = "Keyword",
-                    x = wx,
-                    y = wy,
-                    w = ww,
-                    h = wh,
-                    hit = point_in_rect(pointer.x, pointer.y, wx, wy, ww, wh),
-                })
-            end
-        end
-        if safe_call(top_menu, "isMenuButtonVisible") == true then
-            local wx, wy, ww, wh = nds_rect_to_window(1, 176.0, 162.0, 74.0, 26.0)
-            if wx then
-                consider_box({
-                    kind = "menu",
-                    pop_idx = RR3_CTRL_MENU,
-                    ctrl_id = RR3_CTRL_MENU,
-                    z = 100,
-                    label = "Menu",
-                    x = wx,
-                    y = wy,
-                    w = ww,
-                    h = wh,
-                    hit = point_in_rect(pointer.x, pointer.y, wx, wy, ww, wh),
-                })
-            end
-        end
+    if safe_call(top_menu, "isKeywordButtonVisible") then
+        add_box("keyword", RR3_CTRL_KEYWORD, 100, "Keyword", rr3_ui.fixed_rect(rr3_ui.keyword))
     end
-
-    -- 3. Left Noise Symbol hexagon (when visible)
-    if safe_field(sub_popup, "mBgNoiseSymbol") == true then
-        local wx, wy, ww, wh = nds_rect_to_window(1, 18.0, 60.0, 60.0, 60.0)
-        if wx then
-            consider_box({
-                kind = "noise",
-                pop_idx = RR3_CTRL_NOISE_SYMBOL,
-                ctrl_id = RR3_CTRL_NOISE_SYMBOL,
-                z = 10,
-                label = "Noise",
-                x = wx,
-                y = wy,
-                w = ww,
-                h = wh,
-                hit = point_in_rect(pointer.x, pointer.y, wx, wy, ww, wh),
-            })
-        end
+    if safe_call(top_menu, "isMenuButtonVisible") then
+        add_box("menu", RR3_CTRL_MENU, 100, "Menu", rr3_ui.fixed_rect(rr3_ui.menu))
+    end
+    if safe_field(sub_popup, "mBgNoiseSymbol") then
+        add_box("noise", RR3_CTRL_NOISE_SYMBOL, 10, "Noise", rr3_ui.fixed_rect(rr3_ui.noise))
     end
 
     state.rr3_touch_hitboxes = boxes
@@ -3384,12 +3367,6 @@ local function handle_rr3_subpopup_menu_main(sub_popup)
     if not screen_rect then return end
 
     local rtt_w, rtt_h = get_gui_rtt_size(main_menu)
-    local item_sz = safe_call(menu_list, "get_ItemSize")
-    local iw, ih = read_size(item_sz)
-    if not iw or iw < 10 then iw = 420.0 end
-    if not ih or ih < 10 then ih = 110.0 end
-    local cp = safe_call(menu_list, "get_ItemControlPoint")
-    if type(cp) ~= "number" then cp = 5 end
 
     local items = safe_call(menu_list, "get_ItemInstTbl") or safe_call(menu_list, "get_Items")
     if not items then return end
@@ -3421,11 +3398,10 @@ local function handle_rr3_subpopup_menu_main(sub_popup)
     for i = 0, math.min(count - 1, 15) do
         local item = safe_call(items, "get_Item", i)
         if item and safe_call(item, "get_ActualVisible") ~= false then
-            local gx, gy = read_vec(safe_call(item, "get_GlobalPosition"))
-            if gx and gy then
+            local wx, wy, ww, wh = rr3_ui.menu_item_rect(screen_rect, rtt_w, rtt_h, item)
+            if wx then
                 local idx = safe_call(item, "get_GlobalIndex")
                 if type(idx) ~= "number" or idx < 0 then idx = i end
-                local wx, wy, ww, wh = rtt_rect_to_window(screen_rect, rtt_w, rtt_h, gx, gy, iw, ih, cp)
                 local is_hit = in_scr and point_in_rect(pointer.x, pointer.y, wx, wy, ww, wh)
 
                 local mapped_cid = RR3_CTRL_POPUP_CARD + idx
@@ -3460,24 +3436,10 @@ local function handle_rr3_subpopup_menu_main(sub_popup)
         end
     end
 
-    -- Bottom-right Exit ("离开") button in MainMenu (exact spot of _TopMenu menu button; y=167..190 avoids overlapping Save)
-    local ex, ey, ew, eh = nds_rect_to_window(1, 178.0, 167.0, 72.0, 23.0)
-    if ex then
-        local exit_hit = in_scr and point_in_rect(pointer.x, pointer.y, ex, ey, ew, eh)
-        local eb = {
-            kind = "main_menu_exit",
-            idx = -1,
-            ctrl_id = 23, -- app.rr3.CTRL_ID.CTRL_ID_RETURN
-            z = 100,
-            label = "Exit",
-            x = ex,
-            y = ey,
-            w = ew,
-            h = eh,
-            hit = exit_hit,
-        }
+    local eb = rr3_ui.exit_box(rr3_ui.menu, "main_menu_exit")
+    if eb then
         table.insert(boxes, eb)
-        if exit_hit then hit_box = eb end
+        if eb.hit then hit_box = eb end
     end
 
     if #boxes == 0 then return end
@@ -5159,6 +5121,27 @@ install_hook("app.rr3.cSubPopup", "moveMenuMain",
     function(args)
         local sub_popup = sdk.to_managed_object(args[2])
         if sub_popup then handle_rr3_subpopup_menu_main(sub_popup) end
+    end,
+    function(retval) return retval end
+)
+
+-- The library list uses a smaller, centred Exit with no native touch region.
+install_hook("app.rr3.cSubLibrary", "moveCardSel",
+    function(args)
+        if not cfg.enabled or not cfg.enable_rr3_subscreen_touch then return end
+        local library = sdk.to_managed_object(args[2])
+        if not is_gui_visible(safe_field(library, "_ScreenGUI")) then return end
+        local exit = rr3_ui.exit_box(rr3_ui.library_exit, "library_exit")
+        if not exit then return end
+        state.rr3_touch_hitboxes = {exit}
+        state.rr3_touch_hit = exit.hit and exit or nil
+        state.rr3_subscrn_active = true
+        state.last_rr3_sub_frame = state.frame_count
+        state.active_game = "RR3"
+        if (exit.hit and state.pending_lclick) or (state.in_sub and cfg.right_click_cancel and state.pending_rclick) then
+            state.pending_lclick, state.pending_rclick = false, false
+            inject_dialog_key(KEY_B, nil)
+        end
     end,
     function(retval) return retval end
 )
