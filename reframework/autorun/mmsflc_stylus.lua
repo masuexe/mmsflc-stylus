@@ -1484,6 +1484,9 @@ local function compute_custom_pad_mask()
         elseif (state.frame_count - state.last_minigame_frame) <= 2 and state.minigame_hit then
             stylus_owns_m1 = true
             stylus_owns_m2 = cfg.right_click_cancel
+        elseif cfg.enable_rr3_subscreen_touch and state.in_sub and state.frame_count - (state.rr3_folder_frame or -100) <= 1 then
+            stylus_owns_m1 = true
+            stylus_owns_m2 = cfg.right_click_cancel
         elseif cfg.enable_rr3_subscreen_touch and (state.rr3_touch_hit ~= nil or finger_active or numkey_active) then
             stylus_owns_m1 = true
         end
@@ -1864,9 +1867,11 @@ local function poll_mouse_and_screen()
     local list = state.scroll_list
     if type(list) == "function" then list = list(main_x) end
     kb_state.scroll_steps = 0
-    if list and state.frame_count - state.scroll_frame <= 1 and in_main
-        and main_x >= list.left and main_x <= list.arrow + 8
-        and main_y >= list.top and main_y <= (list.bottom or math.max(list.top + list.rows * 20, list.down + 9))
+    local inside, lx, ly = in_main, main_x, main_y
+    if list and list.sub then inside, lx, ly = in_sub, nx, ny end
+    if list and state.frame_count - state.scroll_frame <= 1 and inside
+        and lx >= list.left and lx <= list.arrow + 8
+        and ly >= list.top and ly <= (list.bottom or math.max(list.top + list.rows * 20, list.down + 9))
         and cfg.enabled and not rebind.active and not reframework:is_drawing_ui() then
         local delta = kb_state.last_wheel_delta
         if math.abs(delta) > 0.01 then
@@ -5124,6 +5129,152 @@ install_hook("app.rr3.cSubPopup", "moveMenuMain",
     end,
     function(retval) return retval end
 )
+
+-- Battle Cards uses pad navigation and separate GUI lists for each modal state.
+function rr3_ui.install_folder()
+    -- Wheel bounds are DS coordinates. The scrollbar and buttons use GUI pixels.
+    -- first and last are the thumb centres at the ends of the track.
+    local preview = {sub=true, left=117, arrow=247, top=20, bottom=175, x=1390, first=350, last=726}
+    local folder = {sub=true, left=117, arrow=247, top=20, bottom=175, x=1387, first=350, last=738}
+    local box = {sub=true, left=10, arrow=126, top=20, bottom=175, x=711, first=350, last=738}
+    local drag
+
+    local function handle(f, mode)
+        if not cfg.enabled or not cfg.enable_rr3_subscreen_touch then return end
+        local m = safe_field(f, "mMember")
+        local editing = mode == "edit" or mode == "sort"
+        local gui = safe_field(f, editing and "subfolder_EditGUI" or "subfolder_SelGUI")
+        if not m or not is_gui_visible(gui) then return end
+        if editing and safe_call(gui, "IsFinishChangePage") == false then return end
+
+        local dir = safe_field(m, "mActiveCardListDir")
+        local list = safe_field(m, "mpActiveCardList")
+        local count = safe_field(list, "IdxNum") or 0
+        local top = safe_field(list, "TopIdx") or 0
+        local selected = safe_field(list, "SelectIdx") or 0
+        local layout
+        if mode == "select" then layout = preview end
+        if mode == "edit" then layout = dir == 1 and box or folder end
+
+        local boxes, hit = {}, nil
+        local function add(kind, idx, rect, label)
+            local x, y, w, h = rr3_ui.fixed_rect(rect)
+            if not x then return end
+            local b = {kind=kind, idx=idx, x=x, y=y, w=w, h=h, label=label,
+                hit=state.in_sub and point_in_rect(pointer.x, pointer.y, x, y, w, h)}
+            boxes[#boxes+1] = b
+            if b.hit then hit = b end
+        end
+        if mode == "select" then
+            for i=0,math.min(4, safe_field(m, "mFolderNum") or 0)-1 do
+                add("folder", i, {298,230+136*i,530,116}, "Folder "..(i+1))
+            end
+        elseif mode == "menu" then
+            local n = safe_call(safe_field(gui, "folderMenuList"), "get_ItemCount")
+                or (safe_field(m, "mSelMenuType") == 1 and 2 or 3)
+            for i=0,n-1 do add("action", i, {254,782+108*i,440,96}, "Action "..(i+1)) end
+        elseif mode == "sort" then
+            local n = safe_call(safe_field(gui, "sortMenuScr"), "get_ItemCount") or 7
+            for i=0,n-1 do add("sort", i, {dir == 1 and 1012 or 382,230+90*i,440,74}, "Sort "..(i+1)) end
+        else
+            for i=0,math.min(5,count-top)-1 do
+                add("card", i, {dir == 1 and 360 or 984,202+172*i,dir == 1 and 570 or 668,166}, "Card "..(top+i+1))
+            end
+            if dir == 1 then
+                add("key", KEY_LEFT, {70,51,88,86}, "Folder")
+                for i=0,3 do add("filter", i, {178+90*i,54,84,84}, "Filter "..i) end
+                add("key", KEY_Y, {545,54,86,86}, "Next")
+                add("key", KEY_START, {426,1034,448,76}, "Download")
+                add("key", KEY_X, {810,1034,266,76}, "Sort")
+            else
+                add("key", KEY_RIGHT, {1375,51,88,86}, "Box")
+                add("key", KEY_X, {426,1034,266,76}, "Sort")
+                add("key", KEY_Y, {1068,1034,378,76}, "REG")
+            end
+        end
+        if mode ~= "sort" then
+            add("key", KEY_B, mode == "edit" and dir == 1 and {1103,1034,266,76} or rr3_ui.library_exit, "Exit")
+        end
+        local limit = math.max(0, count-5)
+        if layout and limit > 0 then
+            add("key", KEY_L, {layout.x,225,88,96}, "PgUp")
+            add("key", KEY_R, {layout.x,layout == preview and 848 or 862,88,96}, "PgDn")
+            add("track", 0, {layout.x,(layout.first+layout.last)/2,88,layout.last-layout.first+116}, "Scroll")
+        end
+        state.rr3_touch_hitboxes, state.rr3_touch_hit = boxes, hit
+        state.rr3_subscrn_active, state.active_game = true, "RR3"
+        state.last_rr3_sub_frame, state.rr3_folder_frame = state.frame_count, state.frame_count
+
+        local steps = layout and state.scroll_list == layout and kb_state.scroll_steps or 0
+        state.scroll_list, state.scroll_frame = layout, state.frame_count
+        kb_state.scroll_steps = 0
+        if not state.in_sub or state.clicks_blocked_by_ui or rebind.active then drag = nil return end
+        if cfg.right_click_cancel and state.pending_rclick then
+            drag = nil
+            state.pending_lclick, state.pending_rclick = false, false
+            inject_dialog_key(KEY_B, nil)
+            return
+        end
+        local click = state.pending_lclick
+        if click then state.pending_lclick = false end
+        if drag and (click or layout ~= drag.layout or state.frame_count - drag.frame > 1) then drag = nil end
+        local focus = hit and (click or should_hover_move_cursor())
+        local old_top, old_selected = top, selected
+        if layout and limit > 0 and (steps ~= 0 or drag or (click and hit and hit.kind == "track")) then
+            local y = state.nds_y * BASE_SCREEN_H / NDS_H
+            local span = layout.last-layout.first
+            if not drag and click and hit and hit.kind == "track" then
+                local offset = y - (layout.first + span*top/limit)
+                drag = {layout=layout, offset=math.abs(offset) <= 58 and offset or 0}
+            end
+            if drag then
+                drag.frame = state.frame_count
+                steps = math.floor((y-layout.first-drag.offset)*limit/span+0.5) - top
+                if not pointer.down then drag = nil end
+            end
+            local next_top = math.max(0, math.min(limit, top+steps))
+            local row = layout == preview and 0 or math.max(0, math.min(4, selected-top))
+            if hit and hit.kind == "card" and cfg.hover_moves_cursor then row = hit.idx end
+            top, selected = next_top, next_top + row
+        elseif focus and hit.kind == "card" then
+            selected = top + hit.idx
+        elseif focus and hit.kind == "folder" then
+            if safe_field(m, "mCurCtrlId") ~= 64+hit.idx then
+                safe_set_field(m, "mCurCtrlId", 64+hit.idx)
+                safe_call(gui, "SetFolderListSelectIdx", hit.idx)
+                safe_call(f, "callbackSelFolder", 64+hit.idx)
+            end
+        elseif focus and hit.kind == "action" then
+            safe_set_field(m, "mCurCtrlId", 68+hit.idx)
+            safe_call(gui, "SetFolderMenuListSelectIdx", hit.idx)
+        elseif focus and hit.kind == "sort" then
+            safe_set_field(m, "mSortCur", hit.idx)
+            safe_call(gui, "SetSortMenuListSelectIdx", hit.idx)
+        end
+        if layout and list and (top ~= old_top or selected ~= old_selected) then
+            safe_set_field(list, "TopIdx", top)
+            safe_set_field(list, "SelectIdx", selected)
+            if editing then
+                safe_call(f, "setSelectedIndex", list, dir)
+            else
+                safe_call(gui, "SetBattleCardListSelectIdx", top, selected)
+            end
+        end
+        if not click or not hit or hit.kind == "track" then return end
+        if hit.kind == "filter" then
+            safe_call(f, "callbackEditMenu", 58+hit.idx, 0)
+        else
+            inject_dialog_key(hit.kind == "key" and hit.idx or KEY_A, nil)
+        end
+    end
+
+    for method, mode in pairs({moveSelFolder="select", moveSelMenu="menu", moveEditSelectCard="edit", moveEditSort="sort"}) do
+        install_hook("app.rr3.cSubFolder", method,
+            function(args) handle(sdk.to_managed_object(args[2]), mode) end,
+            function(retval) return retval end)
+    end
+end
+rr3_ui.install_folder()
 
 -- The library list uses a smaller, centred Exit with no native touch region.
 install_hook("app.rr3.cSubLibrary", "moveCardSel",
