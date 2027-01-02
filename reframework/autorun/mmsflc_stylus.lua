@@ -4052,6 +4052,33 @@ do
         return math.max(0, math.min(last, target)) * cols, wheel
     end
 
+    local function face_target(screen, grid, x, y, inside, page, col, row)
+        if not col or not row then return end
+        local view = safe_field(screen, "_FaceSelectMenu")
+        -- _FaceIndexes only covers loaded rows. The resource array includes every slot except the trailing gap.
+        local count = safe_call(safe_field(screen, "_HighresUVResources"), "get_Length")
+        local top = safe_call(view, "getCurrentTopIndex", grid.cols)
+        if not count or count <= 0 or not top then return end
+        local first = top * grid.cols
+        local target, wheel = scroll_target(grid, first, count, x, y, inside)
+        if not target and inside and math.abs(x - grid.arrow) <= 8 then
+            if math.abs(y - grid.up) <= 9 then page(true); return end
+            if math.abs(y - grid.down) <= 9 then page(false); return end
+        end
+        local dx, dy = x - grid.left, y - grid.top
+        local c, r = math.floor(dx / 35), math.floor(dy * 3 / 124)
+        local slot = inside and c >= 0 and c < grid.cols and r >= 0 and r < grid.rows
+            and dx - c * 35 < 32 and dy - r * 124 / 3 < 38.5 and r * grid.cols + c
+        local hit = slot and (target or first) + slot < count
+        if hit then track_pointer(true) end
+        if not target and not (hit and (state.pending_lclick or should_hover_move_cursor())) then return end
+        if target and not (wheel and cfg.hover_moves_cursor and hit) then
+            slot = (row - top) * grid.cols + col
+        end
+        local index = math.min(count - 1, (target or first) + slot)
+        return index % grid.cols, index // grid.cols, target and target ~= first and target // grid.cols, hit and not target
+    end
+
     -- SF1 Transer menus.
     ;(function()
         local function active_screen(args)
@@ -4202,7 +4229,7 @@ do
         local box = card_layout(20, 128, 11)
 
         local confirm_frame = -100
-        local function card_button(hit, key)
+        local function menu_button(hit, key)
             if not hit then return end
             track_pointer(true)
             if state.pending_lclick then
@@ -4213,13 +4240,13 @@ do
             return true
         end
 
-        local function card_screen(args)
+        local function menu_screen(args, engine)
             local screen = active_screen(args)
             if not screen or state.in_choice_dialog then return end
             state.sf1_menu_frame = state.frame_count
             -- A queued confirm must reach the native handler before hover can change its target.
             if state.frame_count - confirm_frame <= 1 and not state.pending_lclick then return end
-            local _, inside, _, _, x, y = get_screen_mouse_coords(1)
+            local _, inside, _, _, x, y = get_screen_mouse_coords(engine or 1)
             if inside and state.pending_rclick and cfg.right_click_cancel then
                 state.pending_rclick = false
                 inject_dialog_key(KEY_B, nil)
@@ -4244,13 +4271,13 @@ do
                 and state.frame_count - drag.frame <= 1 and not state.pending_lclick
         end
 
-        local function card_scroll(screen, list, suffix, count, x, y, inside, edit)
+        local function card_scroll(screen, list, suffix, count, x, y, inside)
             local first = safe_field(screen, "mSelNo" .. suffix)
             if not first or not count or count <= 0 then return end
             local target, wheel = scroll_target(list, first, count, x, y, inside)
             if not target and inside and math.abs(x - list.arrow) <= 8 and (y >= 20 and y <= 32 or y >= 170 and y <= 182) then
                 if list ~= preview then
-                    card_button(true, y <= 32 and KEY_L or KEY_R)
+                    menu_button(true, y <= 32 and KEY_L or KEY_R)
                     return
                 end
                 track_pointer(true)
@@ -4278,8 +4305,7 @@ do
             if target and not (wheel and cfg.hover_moves_cursor and hit) then row = old end
             if top ~= first or row ~= old then
                 if not safe_set_field(screen, "mSelNo" .. suffix, top) then return end
-                local select_row = edit and step_to or safe_set_field
-                if not select_row(screen, "mCurNo" .. suffix, row) then
+                if not safe_set_field(screen, "mCurNo" .. suffix, row) then
                     safe_set_field(screen, "mSelNo" .. suffix, first)
                     return
                 end
@@ -4289,13 +4315,13 @@ do
         end
 
         local function folders(args, options)
-            local screen, x, y, inside = card_screen(args)
+            local screen, x, y, inside = menu_screen(args)
             if not screen then return end
             if dragging(preview) then
                 card_scroll(screen, preview, "", safe_field(screen, "mDeckChipNum"), x, y, inside)
                 return
             end
-            if inside and card_button(math.abs(x - 48) <= 12 and math.abs(y - 173) <= 5, KEY_B) then return end
+            if inside and menu_button(math.abs(x - 48) <= 12 and math.abs(y - 173) <= 5, KEY_B) then return end
             local gui = safe_field(screen, "_BattleCardDeckMenu")
             if inside and options and x >= 10 and x < 108 and y >= 114 and y < 157 then
                 local index = math.floor((y - 114) / 14.4)
@@ -4305,14 +4331,14 @@ do
                     if not safe_set_field(screen, "mMenuSel", index) then return end
                     safe_call(gui, "setSelectedFolderMenuIndex", index)
                 end
-                card_button(true, KEY_A)
+                menu_button(true, KEY_A)
             elseif inside and not options and x >= 6 and x < 112 and y >= 22 and y < 101 then
                 local index = y < 50 and 0 or y < 74 and 1 or 2
                 if index >= (safe_field(screen, "mDeckNum") or 0) then return end
                 if (state.pending_lclick or should_hover_move_cursor()) and index ~= safe_field(screen, "mDeckNo") then
                     if not step_to(screen, "mDeckNo", index) then return end
                 end
-                card_button(true, KEY_A)
+                menu_button(true, KEY_A)
             else
                 card_scroll(screen, preview, "", safe_field(screen, "mDeckChipNum"), x, y, inside)
             end
@@ -4321,33 +4347,43 @@ do
         install_hook("app.rr1.cSubdeckSel", "selectMenu", function(args) folders(args, true) end, function(v) return v end)
 
         install_hook("app.rr1.cSubdeck", "editFolder", function(args)
-            local screen, x, y, inside = card_screen(args)
+            local screen, x, y, inside = menu_screen(args)
             if not screen then return end
             local page = safe_field(screen, "mView")
             if page ~= 0 and page ~= 1 then return end
             local back = page == 1
             if inside and not dragging(back and box or deck) then
-                if card_button(y < 16 and math.abs(x - (back and 18 or 238)) <= 10,
+                if menu_button(y < 16 and math.abs(x - (back and 18 or 238)) <= 10,
                     back and KEY_LEFT or KEY_RIGHT) then return end
                 if y >= 175 and y < 185 then
-                    if card_button(math.abs(x - (back and 226 or 88)) <= 11, KEY_B)
-                        or card_button(math.abs(x - (back and 201 or 64)) <= 11, KEY_X)
-                        or card_button(back and x >= 149 and x < 188, KEY_Y)
-                        or card_button(not back and x >= 28 and x < 50, KEY_START) then return end
+                    if menu_button(math.abs(x - (back and 226 or 88)) <= 11, KEY_B)
+                        or menu_button(math.abs(x - (back and 201 or 64)) <= 11, KEY_X)
+                        or menu_button(back and x >= 149 and x < 188, KEY_Y)
+                        or menu_button(not back and x >= 28 and x < 50, KEY_START) then return end
                 end
             end
             local suffix = back and "2" or ""
-            local top, _, hit = card_scroll(screen, back and box or deck, suffix,
-                safe_field(screen, "mMaxNum" .. suffix), x, y, inside, true)
+            local count = safe_field(screen, "mMaxNum" .. suffix)
+            local top, row, hit = card_scroll(screen, back and box or deck, suffix, count, x, y, inside)
             if top then
+                -- A direction key starts a multi-frame animation that skips
+                -- editFolder. Refresh directly so drag and wheel stay live.
                 local gui = safe_field(screen, "_BattleCardDeckEdit")
+                local cards = safe_field(screen, back and "mpBack" or "mpDeck")
+                local order = safe_field(screen, back and "_BACK_IDX_BUFF" or "_FOLDER_IDX_BUFF")
                 safe_call(gui, "updateCardListOffset", page, top)
+                if cards and order then
+                    safe_call(gui, "updateCardList", page, cards, order, top, count)
+                    -- The visible order can differ from the backing array after sorting.
+                    local index = top + row < #order and safe_field(order[top + row], "m_value")
+                    if index and index < #cards then safe_call(gui, "viewBattleCardInfo", page, cards[index]) end
+                end
             end
-            card_button(hit, KEY_A)
+            menu_button(hit, KEY_A)
         end, function(v) return v end)
 
         install_hook("app.rr1.cSubdeck", "sortEditFolder", function(args)
-            local screen, x, y, inside = card_screen(args)
+            local screen, x, y, inside = menu_screen(args)
             if not screen or not inside then return end
             local back = safe_field(screen, "mView") == 1
             local left = back and 168 or 8
@@ -4357,17 +4393,17 @@ do
                 if not safe_set_field(screen, back and "mSortCurNo2" or "mSortCurNo", row) then return end
                 safe_call(safe_field(screen, "_BattleCardDeckEdit"), "setSortMenuSelectedIndex", row)
             end
-            card_button(true, row == 6 and KEY_B or KEY_A)
+            menu_button(true, row == 6 and KEY_B or KEY_A)
         end, function(v) return v end)
 
         local function library_page(kind, page, suffix)
             install_hook("app.rr1.cSubLibrary", "move" .. kind .. "Lib", function(args)
-                local screen, x, y, inside = card_screen(args)
+                local screen, x, y, inside = menu_screen(args)
                 if not screen or safe_field(screen, "mViewMode") ~= page then return end
                 if inside and not dragging(deck) then
-                    if card_button(y < 16 and page > 0 and x < 19, KEY_LEFT)
-                        or card_button(y < 16 and page < 2 and x >= 237, KEY_RIGHT)
-                        or card_button(math.abs(x - 63) <= 11 and math.abs(y - 180) <= 5, KEY_B) then return end
+                    if menu_button(y < 16 and page > 0 and x < 19, KEY_LEFT)
+                        or menu_button(y < 16 and page < 2 and x >= 237, KEY_RIGHT)
+                        or menu_button(math.abs(x - 63) <= 11 and math.abs(y - 180) <= 5, KEY_B) then return end
                 end
                 local top, row, hit = card_scroll(screen, deck, suffix,
                     safe_field(screen, "mMaxNum" .. suffix), x, y, inside)
@@ -4383,15 +4419,208 @@ do
                     safe_call(gui, "setSelectedIndex", page, top + row)
                     safe_call(screen, "view" .. kind .. "Card")
                 end
-                card_button(hit, KEY_A)
+                menu_button(hit, KEY_A)
             end, function(v) return v end)
         end
         library_page("Standard", 0, "")
         library_page("Mega", 1, "2")
         library_page("Giga", 2, "3")
+
+        -- The status page in the Transer has only an Exit guide. The editable
+        -- profile is opened from the centre slot of the Brother screen.
+        install_hook("app.rr1.cSubscrn", "waitMenuSubscrn", function(args)
+            if safe_field(active_screen(args), "mSelNo") ~= 0 then return end
+            local screen, x, y, inside = menu_screen(args)
+            if screen and inside then
+                menu_button(math.abs(x - 220) <= 12 and math.abs(y - 168) <= 6, KEY_B)
+            end
+        end, function(v) return v end)
+
+        -- Inline RR1 menus use the text manager without entering a choice
+        -- command. Only accept indices backed by the current set of panels.
+        local function inline_menu(x, y)
+            local ok, tm = pcall(function() return fn_get_rr_text:call(nil) end)
+            if not ok or not tm then return end
+            local count = safe_field(tm, "mCursolNum")
+            if not count or count <= 0 then return end
+            local players = safe_field(tm, "_MessagePlayer")
+            local win = players and safe_field(players[1], "_TextWindow")
+            local panels = safe_field(win, "_Panels")
+            if not panels then return end
+            for i = 0, math.min(count, #panels) - 1 do
+                local panel = panels[i]
+                local px, py = read_vec(safe_call(panel, "get_GlobalPosition"))
+                local width = safe_field(win, "_CurrentSelectionMaxWidth") or 360
+                if px and py and safe_call(panel, "get_ActualVisible") ~= false
+                    and x * 5.625 >= px - 72 and x * 5.625 <= px + math.max(width, 360)
+                    and math.abs(y * 5.625 - py) <= 36 then
+                    if state.pending_lclick or should_hover_move_cursor() then
+                        if not safe_set_field(tm, "mCursolSelectIndex", i) then return end
+                        safe_call(win, "setSelectedIndex(System.UInt32)", i)
+                    end
+                    return menu_button(true, KEY_A)
+                end
+            end
+        end
+
+        local function brother_slot(x, y)
+            if x >= 101 and x <= 155 and y >= 52 and y <= 133 then return 6, 1 end
+            local row = math.floor((y - 10) / 54.5)
+            if row < 0 or row > 2 or math.abs(y - 37.5 - row * 54.5) > 24 then return end
+            if x >= 6 and x <= 81 then return row, 0, row end
+            if x >= 176 and x <= 251 then return row + 3, 2, row end
+        end
+
+        install_hook("app.rr1.cSubBrotherView", "normalBrotherView", function(args)
+            local s = active_screen(args)
+            local mode = safe_field(s, "mRno")
+            if safe_field(s, "mType") ~= 0 or (mode ~= 2 and mode ~= 3) then return end
+            local screen, x, y, inside = menu_screen(args)
+            if not screen or not inside then return end
+            if mode == 3 then inline_menu(x, y); return end
+            if menu_button(safe_field(s, "mCurNo") ~= 6 and x >= 104 and x <= 139 and math.abs(y - 157.5) <= 5, KEY_X)
+                or menu_button(x >= 104 and x <= 127 and math.abs(y - 168) <= 5, KEY_B) then return end
+            local index, column, row = brother_slot(x, y)
+            if not index then return end
+            if (state.pending_lclick or should_hover_move_cursor()) and safe_field(screen, "mCurNo") ~= index then
+                if not safe_set_field(screen, "mLineNo", column)
+                    or (row and not safe_set_field(screen, "mSelNo", row))
+                    or not safe_set_field(screen, "mCurNo", index) then return end
+                safe_call(safe_field(screen, "_BrotherCard"), "setSelectedIndex", index == 6 and 0 or index + 1)
+            end
+            menu_button(true, KEY_A)
+        end, function(v) return v end)
+
+        local function select_entry(screen, field, gui, method, index)
+            if (state.pending_lclick or should_hover_move_cursor()) and safe_field(screen, field) ~= index then
+                if not safe_set_field(screen, field, index) then return end
+                safe_call(safe_field(screen, gui), method, index)
+            end
+            menu_button(true, KEY_A)
+        end
+
+        install_hook("app.rr1.cSubInfoScrn", "moveContensCursor", function(args)
+            if safe_field(active_screen(args), "mRno") ~= 2 then return end
+            local s, x, y, inside = menu_screen(args)
+            if not inside then return end
+            if menu_button(safe_field(s, "mType") == 0 and x <= 27 and y <= 16, KEY_X) then return end
+            if x < 205 or x > 252 then return end
+            local index = y < 53.5 and 0 or 1
+            if math.abs(y - 41 - 25 * index) <= 11 then
+                select_entry(s, "mCurNo2", "_PersonalPage", "setMenuSelectedIndex", index)
+            end
+        end, function(v) return v end)
+
+        install_hook("app.rr1.cSubInfoScrn", "moveEditCursor", function(args)
+            if safe_field(active_screen(args), "mRno") ~= 2 then return end
+            local s, x, y, inside = menu_screen(args)
+            if not inside or x < 90 or x > 166 then return end
+            local index = math.floor((y * 5.625 - 296) / 88)
+            if index >= 0 and index < 6 then
+                select_entry(s, "mCurNo", "_PersonalPage", "setEditMenuSelectedIndex", index)
+            end
+        end, function(v) return v end)
+
+        local faces = {left = 34.7, top = 39, bottom = 160, cols = 5, rows = 3, arrow = 219.5, up = 39, down = 160, thumb_half = 7}
+        install_hook("app.rr1.cSubFace", "selectMoveMain", function(args)
+            local p = safe_field(active_screen(args), "mParam")
+            if safe_field(p, "mRno0") ~= 3 then return end
+            local s, x, y, inside = menu_screen(args, 0)
+            if not s or menu_button(inside and math.abs(x - 242) <= 12 and math.abs(y - 180) <= 6, KEY_B) then return end
+            local col, row = safe_field(p, "mCurNo_X"), safe_field(p, "mCurNo_Y")
+            local cx, cy, offset, hit = face_target(s, faces, x, y, inside, function(up)
+                menu_button(true, up and KEY_L or KEY_R)
+            end, col, row)
+            if not cx then return end
+            if not safe_set_field(p, "mCurNo_X", cx) or not safe_set_field(p, "mCurNo_Y", cy) then return end
+            if offset then safe_call(safe_field(s, "_FaceSelectMenu"), "updateGridOffset", offset) end
+            if cx ~= col or cy ~= row or offset then safe_call(s, "updateFaceIcon") end
+            menu_button(hit, KEY_A)
+        end, function(v) return v end)
+
+        local weapon = {sub = true, left = 115, wheel_right = 246, top = 31, bottom = 55}
+        local function warrock(method, mode, view, handle)
+            install_hook("app.rr1.cSubWarRockScrn", method, function(args)
+                local s = active_screen(args)
+                if safe_field(s, "mRno") ~= mode or safe_field(s, "mView") ~= view then return end
+                local screen, x, y, inside = menu_screen(args)
+                if not inside then return end
+                if view == 0 and menu_button(x >= 47 and x <= 68 and math.abs(y - 170) <= 6, KEY_B) then return end
+                handle(screen, x, y)
+            end, function(v) return v end)
+        end
+
+        warrock("moveWarRockScrn", 3, 0, function(s, x, y)
+            if menu_button(x >= 227 and y <= 21, KEY_RIGHT)
+                or menu_button(x <= 45 and math.abs(y - 170) <= 6, KEY_X) then return end
+            -- War Rock draws these two lines without selection panels.
+            if x < 64 or x > 200 or y < 130 or y >= 158 then return end
+            local ok, tm = pcall(function() return fn_get_rr_text:call(nil) end)
+            if not ok or safe_field(tm, "mCursolNum") ~= 2 then return end
+            local index = y < 144 and 0 or 1
+            if (state.pending_lclick or should_hover_move_cursor()) and safe_field(tm, "mCursolSelectIndex") ~= index then
+                if not safe_set_field(tm, "mCursolSelectIndex", index) then return end
+                safe_call(safe_field(s, "_TextWindow"), "setSelectedIndex(System.UInt32)", index)
+            end
+            menu_button(true, KEY_A)
+        end)
+        warrock("weaponSelMove", 5, 0, function(s, x, y)
+            local steps = state.scroll_list == weapon and kb_state.scroll_steps or 0
+            state.scroll_list, state.scroll_frame = weapon, state.frame_count
+            kb_state.scroll_steps = 0
+            if math.abs(y - 43) > 11 or x < 115 or x > 246 then return end
+            if steps ~= 0 and not state.pending_lclick then
+                inject_dialog_key(steps < 0 and KEY_LEFT or KEY_RIGHT, nil)
+            else
+                menu_button(true, x < 132 and KEY_LEFT or x >= 228 and KEY_RIGHT or KEY_A)
+            end
+        end)
+        warrock("abilityScrnMove", 23, 1, function(s, x, y)
+            if menu_button(y <= 21 and x <= 28, KEY_LEFT)
+                or menu_button(y <= 21 and x >= 227, KEY_RIGHT) then return end
+            menu_button(x >= 38 and x <= 200 and math.abs(y - 142) <= 7, KEY_A)
+        end)
+        warrock("pulseScrnMove", 24, 2, function(s, x, y)
+            if menu_button(y <= 21 and x <= 28, KEY_LEFT) then return end
+            local index = math.floor((y - 121) / 14.5)
+            if x >= 6 and x <= 53 and index >= 0 and index < 3 then
+                select_entry(s, "mPulseSelNo", "_WarRockCard", "setRockmanSelectedIndex", index)
+            end
+        end)
+
+        local records = {sub = true, left = 21, top = 28, bottom = 176, rows = 4, arrow = 248, up = 28, down = 172}
+        install_hook("app.rr1.cSubRecord", "move", function(args)
+            local p = safe_field(active_screen(args), "mParam")
+            if safe_field(p, "mRno0") ~= 1 then return end
+            local s, x, y, inside = menu_screen(args)
+            if not s then return end
+            local first, count = safe_field(p, "mSelNo"), safe_field(p, "mRecordNum")
+            if not first or not count then return end
+            local top, wheel = scroll_target(records, first, count, x, y, inside)
+            if inside and not top and x >= 240 and (math.abs(y - 28) <= 8 or math.abs(y - 172) <= 8) then
+                menu_button(true, y < 100 and KEY_L or KEY_R)
+                return
+            end
+            local row = math.floor((y - 28) / (112 / 3))
+            local hit = inside and x >= 21 and x <= 238 and row >= 0 and row < 4
+                and y - 28 - row * (112 / 3) <= 33 and (top or first) + row < count
+            if hit then track_pointer(true) end
+            if not top and not (hit and (state.pending_lclick or should_hover_move_cursor())) then return end
+            if top and not (wheel and cfg.hover_moves_cursor and hit) then row = safe_field(p, "mCurNo") end
+            if not safe_set_field(p, "mSelNo", top or first) or not safe_set_field(p, "mCurNo", row) then return end
+            safe_set_field(p, "mRefleshFlag", true)
+            menu_button(hit, KEY_A)
+        end, function(v) return v end)
+
+        install_hook("app.rr1.cSubRecord", "edit", function(args)
+            local p = safe_field(active_screen(args), "mParam")
+            if safe_field(p, "mRno0") ~= 8 or not safe_field(p, "mRankFlag") then return end
+            local _, _, _, inside = menu_screen(args)
+            menu_button(inside, KEY_B)
+        end, function(v) return v end)
     end)()
 
-    local function install_sf2_screens()
+    ;(function()
         -- SF2 main menu. The displayed order is the inverse of cSubMenu._MenuTbl.
         local menu_ids = {0, 1, 8, 4, 2, 3, 5, 6, 7}
         local function menu_target(x, y)
@@ -4659,52 +4888,24 @@ do
 
         local icon_grid = {left = 33, top = 39, bottom = 160, cols = 5, rows = 3, arrow = 217.5, up = 58, down = 141}
 
-        local function icon_slot(x, y)
-            local dx, dy = x - icon_grid.left, y - icon_grid.top
-            local col, row = math.floor(dx / 35), math.floor(dy * 3 / 124)
-            if col < 0 or col >= icon_grid.cols or row < 0 or row >= icon_grid.rows then return end
-            if dx - col * 35 < 32 and dy - row * 124 / 3 < 38.5 then
-                return row * icon_grid.cols + col
-            end
-        end
-
         install_hook("app.rr2.cSubMyIconSelect", "moveSelect", function(args)
             local screen = active_screen(args)
             if not screen then drag = nil; return end
             local _, inside, _, _, x, y = get_screen_mouse_coords(0)
             if exit_button(screen, inside, x, y, 128, 183, "clickExitBtn") then return end
-            local grid = icon_grid
-            local view = safe_field(screen, "_FaceSelectMenu")
-            -- _FaceIndexes only covers loaded rows. The resource array includes every slot except the trailing gap.
-            local count = safe_call(safe_field(screen, "_HighresUVResources"), "get_Length")
-            local top = safe_call(view, "getCurrentTopIndex", grid.cols)
-            if not count or count <= 0 or not top then return end
-            local first = top * grid.cols
-            local target, wheel = scroll_target(grid, first, count, x, y, inside)
-            if not target and inside and math.abs(x - grid.arrow) <= 8 then
-                if button(screen, math.abs(y - grid.up) <= 9, "clickToLBtn")
-                    or button(screen, math.abs(y - grid.down) <= 9, "clickToRBtn") then return end
-            end
-            local slot = inside and icon_slot(x, y)
-            local hit = slot and (target or first) + slot < count
-            if hit then track_pointer(true) end
-            if not target and not (hit and (state.pending_lclick or should_hover_move_cursor())) then return end
-
             -- mSelNo holds the equipped portrait. Only move the browsing cursor.
             local history = safe_field(safe_field(screen, "mMember"), "mHistry")
             local col, row = safe_field(history, "SelNo_X"), safe_field(history, "SelNo_Y")
-            if not col or not row then return end
-            if target and not (wheel and cfg.hover_moves_cursor and hit) then
-                slot = (row - top) * grid.cols + col
-            end
-            local index = math.min(count - 1, (target or first) + slot)
-            local cx, cy = index % grid.cols, index // grid.cols
+            local cx, cy, offset, hit = face_target(screen, icon_grid, x, y, inside, function(up)
+                button(screen, true, up and "clickToLBtn" or "clickToRBtn")
+            end, col, row)
+            if not cx then return end
             if cx ~= col or cy ~= row then
                 if not safe_set_field(history, "SelNo_X", cx) or not safe_set_field(history, "SelNo_Y", cy) then return end
             end
-            if target and target ~= first then safe_call(view, "updateGridOffset", target // grid.cols) end
-            if cx ~= col or cy ~= row or (target and target ~= first) then safe_call(screen, "viewCursor") end
-            if not target then button(screen, hit, "clickMyIconBtn") end
+            if offset then safe_call(safe_field(screen, "_FaceSelectMenu"), "updateGridOffset", offset) end
+            if cx ~= col or cy ~= row or offset then safe_call(screen, "viewCursor") end
+            if hit then button(screen, true, "clickMyIconBtn") end
         end, function(retval) return retval end)
 
         -- Only the idle item handlers accept these keys. Dialogs keep their own input.
@@ -5106,8 +5307,7 @@ do
         for _, method in ipairs({"moveDenpa", "moveErand"}) do
             install_hook("app.rr2.cErandGameScrn", method, stone_controls, function(retval) return retval end)
         end
-    end
-    install_sf2_screens()
+    end)()
 end
 
 -- Hardware-level DS pad injection: makePad(UInt16) is called by BOTH cPad.read() and cPad.read(UInt16)!

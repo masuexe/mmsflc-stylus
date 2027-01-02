@@ -16,6 +16,8 @@ Both **Mouse** and **Touchscreen** coexist cleanly in one unified pointer pipeli
 - **SF1 Main Menu and Items** — Click the Transer to open the menu, then click a button to enter its screen. Both Exit buttons work. In Items, use the arrows or footer shortcuts to switch tabs. Click a Sub Card to use it or a Key Item to read its description. Scroll Key Items with the wheel or drag the scrollbar.
 - **SF1 Battle Cards** — Click a folder to open its actions. Choose Edit to browse cards, switch between the folder and Card Box with the green arrows, and click a card to confirm. The wheel, scrollbar and page buttons also work in the folder preview. Use the original controls inside the collection's separate Wave Battle Cards screen.
 - **SF1 Library** — Switch between Standard, Mega and Giga with the green arrows. Hover over a card to preview it or click to select it. Scroll with the wheel, drag the scrollbar or click the page buttons.
+- **SF1 Personal and Brothers** — Click Exit to leave the Personal status screen. To edit your profile, open Brothers, click the center portrait, view your profile and click Edit. Browse portraits with the wheel, scrollbar or page buttons. Click a side portrait to open that Brother's menu.
+- **SF1 War Rock** — Click the green arrows to change pages. Choose Equip Weapon, then use the arrows or wheel over the weapon name to preview weapons. Click the name to confirm or right-click to go back. Scroll through battle records, click a row for its options and click anywhere on the rankings screen to close it.
 - **SF3 Universal SubScreens & Field Popups (`app.rr3.cSubscrnPrmTouch` / `cSubscrn.getTouchResult`)**: Unified Z-order hitbox bridge covering SF3 bottom-screen menus, Hunter-VG popups, tabs, and buttons across `cSubControl`.
 - **SF3 Battle Cards (`app.rr3.cSubFolder`)** supports folder selection, folder actions, card selection, sorting menus and Card Box filters. Use the wheel to scroll one row at a time, click the arrows to turn pages, or drag the scrollbar.
 - **SF3 Library (`app.rr3.cSubLibrary`)** supports switching between Standard, MEGA and GIGA, selecting cards to view their details, scrolling with the wheel, paging with the arrows and dragging the scrollbar.
@@ -126,7 +128,7 @@ A full clean-room audit of all original Nintendo DS touchscreen interactions acr
 - [x] SF3 Universal SubScreens, Field Popups, Fingerprint Hold & 10-Key Numkey (`app.rr3.cSubscrnPrmTouch` / `PopFinger` / `PopNumkey`)
 - [x] SF2 main menu, Items tabs and stone monument puzzles
 - [x] SF2 Card Library, folder navigation, list scrolling and common submenu buttons
-- [x] SF1 Main Menu, Items, Battle Cards and Library
+- [x] SF1 Main Menu, Personal, War Rock, Brothers, Items, Battle Cards and Library
 - [ ] Remaining SF1/SF2 SubScreen menus, Title screen & soft keyboards (`cTitle`, `cSubMenu`, `cSubWarrock`, `cShop`, `cInputscrn` / `cSubInput`)
 - [ ] SF1/SF2 Field stylus-drag movement (`SYS_TOUCH_MOVE_FLAG`)
 - [x] SF1 story minigame controls (Rodeo, Duck Drop, Music, Rescue Wave, Constellation)
