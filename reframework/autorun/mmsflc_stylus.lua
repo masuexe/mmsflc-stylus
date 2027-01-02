@@ -1481,6 +1481,9 @@ local function compute_custom_pad_mask()
             stylus_owns_m2 = cfg.right_click_cancel
         elseif state.in_dialog_wait and cfg.enable_dialog_advance then
             stylus_owns_m1 = true
+        elseif state.frame_count - (state.sf1_menu_frame or -100) <= 1 then
+            stylus_owns_m1 = true
+            stylus_owns_m2 = cfg.right_click_cancel
         elseif (state.frame_count - state.last_minigame_frame) <= 2 and state.minigame_hit then
             stylus_owns_m1 = true
             stylus_owns_m2 = cfg.right_click_cancel
@@ -1870,7 +1873,7 @@ local function poll_mouse_and_screen()
     local inside, lx, ly = in_main, main_x, main_y
     if list and list.sub then inside, lx, ly = in_sub, nx, ny end
     if list and state.frame_count - state.scroll_frame <= 1 and inside
-        and lx >= list.left and lx <= list.arrow + 8
+        and lx >= list.left and lx <= (list.wheel_right or list.arrow + 8)
         and ly >= list.top and ly <= (list.bottom or math.max(list.top + list.rows * 20, list.down + 9))
         and cfg.enabled and not rebind.active and not reframework:is_drawing_ui() then
         local delta = kb_state.last_wheel_delta
@@ -4023,7 +4026,8 @@ do
         local grab = track and y
         if pointer.trig and pointer.type == "mouse" and layout.thumb_frame == state.frame_count - 1
             and inside and x >= layout.left and y >= layout.top and y <= layout.down - 9
-            and (x < layout.arrow - 12 or track) and math.abs(y - layout.thumb_y) >= 3 then
+            and (x < layout.arrow - 12 or track or (layout.wheel_right and x > layout.arrow + 12
+                and x <= layout.wheel_right)) and math.abs(y - layout.thumb_y) >= 3 then
             grab = layout.thumb_y
         end
         if track and not pointer.down and pointer.type == "mouse" and math.abs(y - center) <= half then
@@ -4048,7 +4052,7 @@ do
         return math.max(0, math.min(last, target)) * cols, wheel
     end
 
-    -- SF1 main menu and item window.
+    -- SF1 Transer menus.
     ;(function()
         local function active_screen(args)
             if not state.focused or not cfg.enabled or state.clicks_blocked_by_ui or rebind.active then return end
@@ -4186,6 +4190,205 @@ do
                 if sub then inject_dialog_key(KEY_A, nil) end
             end
         end, function(retval) return retval end)
+
+        -- Cards share a five-row list. The Card Box mirrors the scrollbar.
+        local function card_layout(left, right, arrow)
+            return {sub = true, left = math.min(left, arrow - 8), top = 20, bottom = 182,
+                rows = 5, x1 = left, x2 = right, arrow = arrow, up = 23, down = 179,
+                wheel_right = arrow < left and right or nil, thumb_half = 9}
+        end
+        local preview = card_layout(129, 236, 246)
+        local deck = card_layout(132, 239, 247)
+        local box = card_layout(20, 128, 11)
+
+        local confirm_frame = -100
+        local function card_button(hit, key)
+            if not hit then return end
+            track_pointer(true)
+            if state.pending_lclick then
+                state.pending_lclick = false
+                if key == KEY_A then confirm_frame = state.frame_count end
+                inject_dialog_key(key, nil)
+            end
+            return true
+        end
+
+        local function card_screen(args)
+            local screen = active_screen(args)
+            if not screen or state.in_choice_dialog then return end
+            state.sf1_menu_frame = state.frame_count
+            -- A queued confirm must reach the native handler before hover can change its target.
+            if state.frame_count - confirm_frame <= 1 and not state.pending_lclick then return end
+            local _, inside, _, _, x, y = get_screen_mouse_coords(1)
+            if inside and state.pending_rclick and cfg.right_click_cancel then
+                state.pending_rclick = false
+                inject_dialog_key(KEY_B, nil)
+                return
+            end
+            return screen, x, y, inside
+        end
+
+        -- Let the native handler take the last step so it rebuilds the card
+        -- images and stats before a queued confirm reaches the new selection.
+        local function step_to(screen, field, index)
+            local old, rep = safe_field(screen, field), safe_field(screen, "mKeyRep")
+            local dir = index == 0 and KEY_UP or KEY_DOWN
+            if not old or not rep or not safe_set_field(screen, field, index == 0 and 1 or index - 1) then return end
+            if safe_set_field(screen, "mKeyRep", dir) and safe_set_field(screen, "mKeyTrg", dir) then return true end
+            safe_set_field(screen, "mKeyRep", rep)
+            safe_set_field(screen, field, old)
+        end
+
+        local function dragging(list)
+            return drag and drag.layout == list and drag.kind == pointer.type
+                and state.frame_count - drag.frame <= 1 and not state.pending_lclick
+        end
+
+        local function card_scroll(screen, list, suffix, count, x, y, inside, edit)
+            local first = safe_field(screen, "mSelNo" .. suffix)
+            if not first or not count or count <= 0 then return end
+            local target, wheel = scroll_target(list, first, count, x, y, inside)
+            if not target and inside and math.abs(x - list.arrow) <= 8 and (y >= 20 and y <= 32 or y >= 170 and y <= 182) then
+                if list ~= preview then
+                    card_button(true, y <= 32 and KEY_L or KEY_R)
+                    return
+                end
+                track_pointer(true)
+                if not state.pending_lclick then return end
+                state.pending_lclick = false
+                target = math.max(0, math.min(count - list.rows, first + (y <= 32 and -list.rows or list.rows)))
+            end
+            if list == preview then
+                local gui, cards = safe_field(screen, "_BattleCardDeckMenu"), safe_field(screen, "mpDeck")
+                if not target or target == first or not gui or not cards then return end
+                if not safe_set_field(screen, "mSelNo", target) then return end
+                -- Native paging moves the list, then fills the recycled rows.
+                safe_call(gui, "updateBattleCardList", target, 0)
+                safe_call(gui, "setBattleCardInfo", cards, target)
+                return
+            end
+            local row = math.floor((y - list.top) * list.rows / (list.bottom - list.top))
+            local top = target or first
+            local hit = inside and x >= list.x1 and x < list.x2 and row >= 0 and row < list.rows
+                and top + row < count
+            if hit then track_pointer(true) end
+            if not target and not (hit and (state.pending_lclick or should_hover_move_cursor())) then return end
+            local old = safe_field(screen, "mCurNo" .. suffix)
+            if not old then return end
+            if target and not (wheel and cfg.hover_moves_cursor and hit) then row = old end
+            if top ~= first or row ~= old then
+                if not safe_set_field(screen, "mSelNo" .. suffix, top) then return end
+                local select_row = edit and step_to or safe_set_field
+                if not select_row(screen, "mCurNo" .. suffix, row) then
+                    safe_set_field(screen, "mSelNo" .. suffix, first)
+                    return
+                end
+                return top, row, hit and not target
+            end
+            return nil, nil, hit and not target
+        end
+
+        local function folders(args, options)
+            local screen, x, y, inside = card_screen(args)
+            if not screen then return end
+            if dragging(preview) then
+                card_scroll(screen, preview, "", safe_field(screen, "mDeckChipNum"), x, y, inside)
+                return
+            end
+            if inside and card_button(math.abs(x - 48) <= 12 and math.abs(y - 173) <= 5, KEY_B) then return end
+            local gui = safe_field(screen, "_BattleCardDeckMenu")
+            if inside and options and x >= 10 and x < 108 and y >= 114 and y < 157 then
+                local index = math.floor((y - 114) / 14.4)
+                -- The spare folder hides Edit but keeps all three GUI slots.
+                if index == 2 and safe_field(screen, "mDeckNo") == 2 then return end
+                if state.pending_lclick or should_hover_move_cursor() then
+                    if not safe_set_field(screen, "mMenuSel", index) then return end
+                    safe_call(gui, "setSelectedFolderMenuIndex", index)
+                end
+                card_button(true, KEY_A)
+            elseif inside and not options and x >= 6 and x < 112 and y >= 22 and y < 101 then
+                local index = y < 50 and 0 or y < 74 and 1 or 2
+                if index >= (safe_field(screen, "mDeckNum") or 0) then return end
+                if (state.pending_lclick or should_hover_move_cursor()) and index ~= safe_field(screen, "mDeckNo") then
+                    if not step_to(screen, "mDeckNo", index) then return end
+                end
+                card_button(true, KEY_A)
+            else
+                card_scroll(screen, preview, "", safe_field(screen, "mDeckChipNum"), x, y, inside)
+            end
+        end
+        install_hook("app.rr1.cSubdeckSel", "selectFolder", function(args) folders(args, false) end, function(v) return v end)
+        install_hook("app.rr1.cSubdeckSel", "selectMenu", function(args) folders(args, true) end, function(v) return v end)
+
+        install_hook("app.rr1.cSubdeck", "editFolder", function(args)
+            local screen, x, y, inside = card_screen(args)
+            if not screen then return end
+            local page = safe_field(screen, "mView")
+            if page ~= 0 and page ~= 1 then return end
+            local back = page == 1
+            if inside and not dragging(back and box or deck) then
+                if card_button(y < 16 and math.abs(x - (back and 18 or 238)) <= 10,
+                    back and KEY_LEFT or KEY_RIGHT) then return end
+                if y >= 175 and y < 185 then
+                    if card_button(math.abs(x - (back and 226 or 88)) <= 11, KEY_B)
+                        or card_button(math.abs(x - (back and 201 or 64)) <= 11, KEY_X)
+                        or card_button(back and x >= 149 and x < 188, KEY_Y)
+                        or card_button(not back and x >= 28 and x < 50, KEY_START) then return end
+                end
+            end
+            local suffix = back and "2" or ""
+            local top, _, hit = card_scroll(screen, back and box or deck, suffix,
+                safe_field(screen, "mMaxNum" .. suffix), x, y, inside, true)
+            if top then
+                local gui = safe_field(screen, "_BattleCardDeckEdit")
+                safe_call(gui, "updateCardListOffset", page, top)
+            end
+            card_button(hit, KEY_A)
+        end, function(v) return v end)
+
+        install_hook("app.rr1.cSubdeck", "sortEditFolder", function(args)
+            local screen, x, y, inside = card_screen(args)
+            if not screen or not inside then return end
+            local back = safe_field(screen, "mView") == 1
+            local left = back and 168 or 8
+            if x < left or x >= left + 75 or y < 49 or y >= 158 then return end
+            local row = math.floor((y - 49) / 15.6)
+            if state.pending_lclick or should_hover_move_cursor() then
+                if not safe_set_field(screen, back and "mSortCurNo2" or "mSortCurNo", row) then return end
+                safe_call(safe_field(screen, "_BattleCardDeckEdit"), "setSortMenuSelectedIndex", row)
+            end
+            card_button(true, row == 6 and KEY_B or KEY_A)
+        end, function(v) return v end)
+
+        local function library_page(kind, page, suffix)
+            install_hook("app.rr1.cSubLibrary", "move" .. kind .. "Lib", function(args)
+                local screen, x, y, inside = card_screen(args)
+                if not screen or safe_field(screen, "mViewMode") ~= page then return end
+                if inside and not dragging(deck) then
+                    if card_button(y < 16 and page > 0 and x < 19, KEY_LEFT)
+                        or card_button(y < 16 and page < 2 and x >= 237, KEY_RIGHT)
+                        or card_button(math.abs(x - 63) <= 11 and math.abs(y - 180) <= 5, KEY_B) then return end
+                end
+                local top, row, hit = card_scroll(screen, deck, suffix,
+                    safe_field(screen, "mMaxNum" .. suffix), x, y, inside)
+                if top then
+                    local gui = safe_field(screen, "_Library")
+                    safe_call(gui, "updateCardListOffset", page, top)
+                    -- A jump can skip every cached row. Refill from the same
+                    -- buffer as native paging before displaying the selection.
+                    local buffer = safe_field(screen, "_SUBLIBRARY_" .. kind:upper() .. "_BUFF")
+                    if buffer then
+                        safe_call(gui, "updateCardList", page, buffer, top, safe_field(screen, "mMaxNum" .. suffix), false)
+                    end
+                    safe_call(gui, "setSelectedIndex", page, top + row)
+                    safe_call(screen, "view" .. kind .. "Card")
+                end
+                card_button(hit, KEY_A)
+            end, function(v) return v end)
+        end
+        library_page("Standard", 0, "")
+        library_page("Mega", 1, "2")
+        library_page("Giga", 2, "3")
     end)()
 
     local function install_sf2_screens()
