@@ -23,6 +23,8 @@ Both **Mouse** and **Touchscreen** coexist cleanly in one unified pointer pipeli
 - **SF3 Abilities** — Click an ability in either list to equip or remove it. Scroll each column independently with the wheel, page arrows or scrollbar. The Info, Sort and Remove All buttons are also clickable.
 - **SF3 Warrock** — Choose Change Equipment, then use the arrows or wheel to preview weapons. Click the weapon name and choose Yes to equip it or No to keep browsing. Click Exit to leave the preview.
 - **SF3 Noise Cards** — Use the wheel to move through the list or click a card to select it.
+- **SF3 Shop** — Choose normal shopping, then click an item to open the purchase prompt. Use Info to view details and click the detail panel to close it. Click Exit to leave the shop.
+- **SF3 Card Trader** — Click a card to add it to the trade. Click the last card on the right or right-click to undo. Info and Sort are clickable. Both the shop and the trader support the wheel, page arrows and scrollbar dragging.
 - **SF3 Fingerprint Scanner (`app.rr3.cSubscrnPopFinger`)**: Continuous hold-to-scan support for both Mouse hold and Touch hold.
 - **SF3 10-Key Passcode Keypad (`app.rr3.cSubscrnPopNumkey`)**: Direct tap/click keypad support (`0–9`, `BS`, `OK`) reading live `TenkeyPopup._InputList` bounds with calibrated NDS fallback.
 

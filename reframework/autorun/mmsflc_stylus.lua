@@ -2698,9 +2698,13 @@ local function is_textwin_choices_visible(text_win)
     return true
 end
 
-local function build_textwin_choice_boxes(text_win, engine_id, is_rr3)
+local function build_textwin_choice_boxes(text_win, engine_id, is_rr3, inline)
     local boxes = {}
-    if not is_textwin_choices_visible(text_win) then return boxes, nil end
+    if inline then
+        -- procSelectCtrl_01 is already waiting for input. The shop's visible
+        -- panels still report DEFAULT for _State_ChoisesVisibility.
+        if not is_gui_visible(text_win) then return boxes, nil end
+    elseif not is_textwin_choices_visible(text_win) then return boxes, nil end
 
     local screen_rect, in_scr, u, v = get_screen_mouse_coords(engine_id)
     if not screen_rect then return boxes, nil end
@@ -2722,14 +2726,19 @@ local function build_textwin_choice_boxes(text_win, engine_id, is_rr3)
     end
 
     local hit_box = nil
-    local function add_panel(panel, ix, iy, idx1d)
+    local function add_panel(panel, ix, iy, idx1d, single_column)
         if not panel then return end
         if safe_call(panel, "get_ActualVisible") == false then return end
         local gp = safe_call(panel, "get_GlobalPosition")
         local gx, gy = read_vec(gp)
         if not gx or not gy then return end
 
-        local wx, wy, ww, wh = rtt_rect_to_window(screen_rect, rtt_w, rtt_h, gx, gy, bw, bh, cp)
+        local width = bw
+        if single_column then
+            -- Include the arrow without extending into a neighbouring option.
+            gx, width = gx - 72, math.max(360, bw) + 72
+        end
+        local wx, wy, ww, wh = rtt_rect_to_window(screen_rect, rtt_w, rtt_h, gx, gy, width, bh, cp)
         local rect_hit = in_scr
             and state.mx >= wx and state.mx <= (wx + ww)
             and state.my >= wy and state.my <= (wy + wh)
@@ -2752,13 +2761,22 @@ local function build_textwin_choice_boxes(text_win, engine_id, is_rr3)
     end
 
     if is_rr3 then
-        local rows = safe_call(panels, "get_Length") or 0
-        for y = 0, rows - 1 do
-            local row_arr = safe_call(panels, "get_Item", y)
+        for y = 0, #panels - 1 do
+            local row_arr = panels[y]
             if row_arr then
-                local cols = safe_call(row_arr, "get_Length") or 0
-                for x = 0, cols - 1 do
-                    add_panel(safe_call(row_arr, "get_Item", x), x, y, y * 3 + x)
+                local single = inline and cp == 4
+                if single then
+                    local visible = 0
+                    for x = 0, #row_arr - 1 do
+                        local panel = row_arr[x]
+                        if panel and safe_call(panel, "get_ActualVisible") ~= false then
+                            visible = visible + 1
+                        end
+                    end
+                    single = visible == 1
+                end
+                for x = 0, #row_arr - 1 do
+                    add_panel(row_arr[x], x, y, y * 3 + x, single)
                 end
             end
         end
@@ -2827,7 +2845,7 @@ local function build_rr3_msgsel_fallback(mtype, engine_id)
 end
 
 -- Unified Choice Handler called from MessageDataPlayer.playMessage / procSelect2 / cMsgSelect.main
-local function handle_rr3_choice_unified(player, msg_talk, msg_sel, moji_param)
+local function handle_rr3_choice_unified(player, msg_talk, msg_sel, moji_param, inline)
     if not cfg.enabled or not cfg.enable_choice_dialogs then return false end
 
     local engine_id = nil
@@ -2844,19 +2862,19 @@ local function handle_rr3_choice_unified(player, msg_talk, msg_sel, moji_param)
     local mode = "none"
 
     -- Priority 1: SelectionWindow (_FSG_SelectList) - used by Support Use / Noise Change / RR3 popups
-    if sel_win then
+    if sel_win and not inline then
         boxes, hit = build_fsg_choice_boxes(sel_win, engine_id)
         if #boxes > 0 then mode = "fsg" end
     end
 
     -- Priority 2: TextWindow inline choices (_Panels[][]) - only when genuinely visible
     if #boxes == 0 and text_win then
-        boxes, hit = build_textwin_choice_boxes(text_win, engine_id, true)
+        boxes, hit = build_textwin_choice_boxes(text_win, engine_id, true, inline)
         if #boxes > 0 then mode = "textwin" end
     end
 
     -- Priority 3: Fallback geometry for cMsgSelect / select2 command when FSG wasn't readable
-    if #boxes == 0 then
+    if #boxes == 0 and not inline then
         local mtype = msg_sel and safe_field(msg_sel, "mType") or 0
         boxes, hit = build_rr3_msgsel_fallback(mtype, engine_id)
         if #boxes > 0 then mode = "fallback" end
@@ -4997,6 +5015,19 @@ install_hook("app.MessageDataPlayer", "playMessage",
     function(retval) return retval end
 )
 
+-- Main-screen inline prompts (e.g. choosing a shopping service) have
+-- already cleared _CurrentTextCommand by the time the cursor is active.
+install_hook("app.MessageDataPlayer", "procSelectCtrl_01",
+    function(args)
+        local player = sdk.to_managed_object(args[2])
+        local talk = safe_field(player, "_MsgTalk")
+        if talk and safe_field(player, "_EngineType") == 0 then
+            handle_rr3_choice_unified(player, talk, nil, nil, true)
+        end
+    end,
+    function(retval) return retval end
+)
+
 install_hook("app.MessageDataPlayer", "procSelect2",
     function(args)
         local player = sdk.to_managed_object(args[2])
@@ -5210,12 +5241,13 @@ do
     end
 end
 
--- Battle Cards and Library share five-row lists with pad navigation.
+-- Battle Cards, Card Trader and Library share five-row lists with pad navigation.
 function rr3_ui.install_card_lists()
     -- Wheel bounds are DS coordinates. The scrollbar and buttons use GUI pixels.
     local preview = {sub=true, left=117, arrow=247, top=20, bottom=175, x=1390, up=225, down=848, track_top=292, track_bottom=784}
     local folder = {sub=true, left=117, arrow=247, top=20, bottom=175, x=1387, up=225, down=862, track_top=292, track_bottom=796}
     local box = {sub=true, left=10, arrow=126, top=20, bottom=175, x=711, up=225, down=862, track_top=292, track_bottom=796}
+    local trader = {sub=true, left=10, arrow=120, top=24, bottom=172, x=675, up=254, down=842, track_top=315, track_bottom=782}
     local library = {sub=true, left=126, arrow=243, top=22, bottom=174, x=1368, up=220, down=882, track_top=287, track_bottom=813}
 
     local function handle(f, mode)
@@ -5223,7 +5255,9 @@ function rr3_ui.install_card_lists()
         local m = safe_field(f, "mMember")
         local editing = mode == "edit" or mode == "sort"
         local browsing = mode == "library"
-        local gui = safe_field(f, browsing and "_ScreenGUI" or editing and "subfolder_EditGUI" or "subfolder_SelGUI")
+        local trading = mode == "trader" or mode == "trader_sort"
+        local sorting = mode == "sort" or mode == "trader_sort"
+        local gui = safe_field(f, (browsing or trading) and "_ScreenGUI" or editing and "subfolder_EditGUI" or "subfolder_SelGUI")
         if not m or not is_gui_visible(gui) then return end
         if editing and safe_call(gui, "IsFinishChangePage") == false then return end
 
@@ -5239,6 +5273,7 @@ function rr3_ui.install_card_lists()
             list = safe_field(m, "mpActiveCardList")
             if mode == "select" then layout = preview end
             if mode == "edit" then layout = dir == 1 and box or folder end
+            if mode == "trader" then layout = trader end
         end
         local selection = browsing and "Sel" or "SelectIdx"
         local count = safe_field(list, browsing and "TotalNum" or "IdxNum") or 0
@@ -5260,9 +5295,21 @@ function rr3_ui.install_card_lists()
             local n = safe_call(safe_field(gui, "folderMenuList"), "get_ItemCount")
                 or (safe_field(m, "mSelMenuType") == 1 and 2 or 3)
             for i=0,n-1 do add("action", i, {254,782+108*i,440,96}, "Action "..(i+1)) end
-        elseif mode == "sort" then
+        elseif sorting then
             local n = safe_call(safe_field(gui, "sortMenuScr"), "get_ItemCount") or 7
-            for i=0,n-1 do add("sort", i, {dir == 1 and 1012 or 382,230+90*i,440,74}, "Sort "..(i+1)) end
+            local x = (trading or dir == 1) and 1012 or 382
+            for i=0,n-1 do add("sort", i, {x,230+90*i,440,74}, "Sort "..(i+1)) end
+        elseif trading then
+            for i=0,math.min(5,count-top)-1 do
+                add("card", i, {330,218+165*i,548,160}, "Card "..(top+i+1))
+            end
+            -- B removes only the last card. Earlier slots must not undo it.
+            local queued = safe_field(m, "mTradeNum") or 0
+            if queued > 0 and safe_field(m, "mCardInfoView") == false then
+                add("key", KEY_B, {1128,177+83*(queued-1),524,80}, "Undo")
+            end
+            add("key", KEY_Y, {624,1034,266,76}, "Info")
+            add("key", KEY_X, {918,1034,266,76}, "Sort")
         else
             for i=0,math.min(5,count-top)-1 do
                 add("card", i, {dir == 1 and 360 or 984,202+172*i,dir == 1 and 570 or 668,166}, "Card "..(top+i+1))
@@ -5279,7 +5326,7 @@ function rr3_ui.install_card_lists()
                 add("key", KEY_Y, {1068,1034,378,76}, "REG")
             end
         end
-        if mode ~= "sort" then
+        if not sorting and not trading then
             add("key", KEY_B, mode == "edit" and dir == 1 and {1103,1034,266,76} or rr3_ui.library_exit, "Exit")
         end
         local limit = math.max(0, count-5)
@@ -5306,15 +5353,16 @@ function rr3_ui.install_card_lists()
             safe_set_field(m, "mCurCtrlId", 68+hit.idx)
             safe_call(gui, "SetFolderMenuListSelectIdx", hit.idx)
         elseif focus and hit.kind == "sort" then
-            safe_set_field(m, "mSortCur", hit.idx)
+            if not safe_set_field(m, "mSortCur", hit.idx) then return end
             safe_call(gui, "SetSortMenuListSelectIdx", hit.idx)
         end
         if layout and list and (top ~= old_top or selected ~= old_selected) then
-            safe_set_field(list, "TopIdx", top)
-            safe_set_field(list, selection, selected)
+            if not safe_set_field(list, "TopIdx", top) or not safe_set_field(list, selection, selected) then return end
             if browsing then
                 safe_call(gui, "updateCardList", dir, top)
                 safe_call(gui, "setSelectedIndex", dir, selected)
+            elseif trading then
+                safe_call(gui, "SetBattleCardListSelectIdx", dir, selected, top)
             elseif editing then
                 safe_call(f, "setSelectedIndex", list, dir)
             else
@@ -5330,7 +5378,8 @@ function rr3_ui.install_card_lists()
         end
     end
 
-    for method, mode in pairs({moveSelFolder="select", moveSelMenu="menu", moveEditSelectCard="edit", moveEditSort="sort"}) do
+    for method, mode in pairs({moveSelFolder="select", moveSelMenu="menu", moveEditSelectCard="edit", moveEditSort="sort",
+                              moveTraderSelectCard="trader", moveTraderSort="trader_sort"}) do
         install_hook("app.rr3.cSubFolder", method,
             function(args) handle(sdk.to_managed_object(args[2]), mode) end,
             function(retval) return retval end)
@@ -5356,6 +5405,8 @@ function rr3_ui.install_menu_lists()
         row={918,202,660,70}, dy=74, exit={1262,1013,270,80}}
     local record = {sub=true, left=15, arrow=247, top=20, bottom=176, x=1388, up=220, down=839, track_top=283, track_bottom=787,
         row={697,221,1214,211}, dy=220, exit={868,1034,270,76}}
+    local shop = {sub=true, left=16, arrow=242, top=15, bottom=103, x=1359, up=128, down=507, track_top=190, track_bottom=456,
+        row={675,142,1168,90}, detail_row={389,142,596,90}, dy=96, exit={1168,676,270,76}}
 
     local function handle(f, mode)
         if not cfg.enabled or not cfg.enable_rr3_subscreen_touch then return end
@@ -5363,7 +5414,7 @@ function rr3_ui.install_menu_lists()
         local m = safe_field(f, "mMember")
         local boxes, add = rr3_ui.list_boxes()
         local cols, capacity = 1, 6
-        local key_items = false
+        local key_items, detail = false, false
 
         if mode == "message" then
             gui, layout = safe_field(f, "_MessageMenu"), message
@@ -5388,6 +5439,18 @@ function rr3_ui.install_menu_lists()
             -- Use the native page buttons. Left/right also navigate within a row.
             if key_items then add("page", 3, {98,112,92,92}, "Sub Cards")
             else add("page", 2, {1340,112,92,92}, "Key Items") end
+        elseif mode == "shop" then
+            if safe_field(m, "mRno") ~= 0 then return end
+            gui, layout = safe_field(f, "_ScreenGUI"), shop
+            list, top_field, sel_field = m, "mListTop", "mListSel"
+            count, capacity = safe_field(m, "mListMax"), 5
+            detail = (safe_field(m, "mFlag") or 0) & 1 ~= 0
+            if detail then
+                -- The card detail covers the prices and both bottom buttons.
+                add("key", KEY_Y, {998,450,620,856}, "Close Info")
+            else
+                add("key", KEY_Y, {874,676,270,76}, "Info")
+            end
         elseif mode == "rockman" then
             gui, layout = safe_field(f, "_ScreenGUI"), rockman
             list, top_field, sel_field = f, "mListTop", "mListSelIdx"
@@ -5427,10 +5490,10 @@ function rr3_ui.install_menu_lists()
         if mode == "keyword" then add("key", KEY_X, {462,1000,270,80}, "Sort") end
         local first, selected = safe_field(list, top_field), safe_field(list, sel_field)
         if not first or not selected then return end
-        add("key", KEY_B, layout.exit, "Exit")
+        if not detail then add("key", KEY_B, layout.exit, "Exit") end
         local limit = layout.x and math.max(0, (count-capacity+cols-1)//cols) or 0
         local top = first//cols
-        local r = layout.row
+        local r = detail and layout.detail_row or layout.row
         for i=0,math.min(capacity, count-first)-1 do
             add("Row", i, {r[1]+(i%cols)*643,r[2]+(i//cols)*layout.dy,r[3],r[4]}, "Row "..(first+i+1))
         end
@@ -5483,6 +5546,10 @@ function rr3_ui.install_menu_lists()
             elseif mode == "item" then
                 safe_set_field(m, key_items and "mKeyRedraw" or "mSubRedraw", 1)
                 safe_call(f, "setSelectInfo")
+            elseif mode == "shop" then
+                if first ~= start then safe_call(gui, "updateList", start) end
+                safe_call(gui, "setSelectedIndexList", index)
+                if selected ~= index then safe_call(f, "setMessInfo") end
             elseif mode == "rockman" then
                 safe_set_field(f, "mRedrawList", 1)
                 safe_call(gui, "updateList", start)
@@ -5505,6 +5572,9 @@ function rr3_ui.install_menu_lists()
     hook("Keyword", "moveListSel", "keyword")
     hook("Keyword", "moveSort", "sort")
     hook("Item", "moveSelect", "item")
+    -- checkTouch follows the snapshot of the old selection. Changing it here
+    -- lets the game populate the newly exposed rows.
+    hook("Shop", "checkTouch", "shop")
     hook("Rockman", "moveSelect", "rockman")
     hook("Record", "moveSelect", "record")
     hook("Record", "moveRank", "ranking")
