@@ -3054,7 +3054,7 @@ local function poll_field_touch_access_passive()
     local boxes = {}
     local hit_box = nil
     local eng = cfg.field_access_engine or 0
-    local screen_rect, in_scr = get_screen_mouse_coords(eng)
+    local screen_rect, in_scr, _, _, mouse_x, mouse_y = get_screen_mouse_coords(eng)
 
     for i = 0, math.min(count - 1, 63) do
         local param = safe_call(acc_list, "get_Item", i)
@@ -3099,19 +3099,24 @@ local function poll_field_touch_access_passive()
         end
     end
 
-    -- SF2 can show the Star Carrier in free roam with an empty access list.
+    -- SF1 and SF2 can show the menu icon in free roam with an empty access list.
     -- Defer to native targets and let the game handle its normal menu shortcut.
-    if not hit_box and in_scr and not state.in_choice_dialog and not state.in_dialog_wait
+    if not hit_box and in_scr and mouse_x <= 28 and mouse_y <= 29
+        and not state.in_choice_dialog and not state.in_dialog_wait
         and safe_field(game, "mRno1") == 14 and field_access_trig.get_game_type then
-        local x, y, w, h = nds_rect_to_window(eng, 3, 5, 18, 24)
-        if x and point_in_rect(pointer.x, pointer.y, x, y, w, h) then
-            local ok, kind = pcall(function() return field_access_trig.get_game_type:call(nil) end)
-            if ok and kind == 2 and safe_call(safe_field(gsys, "Ex_cScript"), "checkEventExec") == false then
-                table.insert(boxes, {label = "Star Carrier", x = x, y = y, w = w, h = h, hit = true})
-                if state.pending_lclick and not state.clicks_blocked_by_ui and not rebind.active then
-                    state.pending_lclick = false
-                    inject_dialog_key(KEY_X, nil)
-                end
+        local ok, kind = pcall(function() return field_access_trig.get_game_type:call(nil) end)
+        local x, y, w, h
+        if ok and kind == 1 then
+            x, y, w, h = nds_rect_to_window(eng, 5, 4, 23, 18)
+        elseif ok and kind == 2 then
+            x, y, w, h = nds_rect_to_window(eng, 3, 5, 18, 24)
+        end
+        if x and point_in_rect(pointer.x, pointer.y, x, y, w, h)
+            and safe_call(safe_field(gsys, "Ex_cScript"), "checkEventExec") == false then
+            table.insert(boxes, {label = kind == 1 and "Transer" or "Star Carrier", x = x, y = y, w = w, h = h, hit = true})
+            if state.pending_lclick and not state.clicks_blocked_by_ui and not rebind.active then
+                state.pending_lclick = false
+                inject_dialog_key(KEY_X, nil)
             end
         end
     end
@@ -3993,6 +3998,196 @@ do
         inject_dialog_key(key, nil)
     end, function(retval) return retval end)
 
+    local function scroll_target(layout, first, count, x, y, inside)
+        local group = layout.group or layout
+        local steps = state.scroll_list == group and kb_state.scroll_steps or 0
+        state.scroll_list, state.scroll_frame = group, state.frame_count
+        kb_state.scroll_steps = 0
+        local cols = layout.cols or 1
+        local last = math.ceil(count / cols) - layout.rows
+        if drag and (drag.layout ~= layout or drag.kind ~= pointer.type
+            or state.frame_count - drag.frame > 1 or state.pending_lclick) then drag = nil end
+        if last <= 0 then drag = nil; return end
+
+        local row = first // cols
+        local track = inside and math.abs(x - layout.arrow) <= 8
+            and y > layout.up + 9 and y < layout.down - 9
+        -- Short lists have a taller thumb. Keep the grab point fixed.
+        local track_height = layout.down - layout.up - 22
+        local half = layout.thumb_half or math.max(11, math.floor(track_height * layout.rows / (last + layout.rows) / 2))
+        local start, finish = layout.up + 11 + half, layout.down - 11 - half
+        local travel = finish - start
+        local center = start + travel * row / last
+        -- A fast mouse drag can leave the thumb before the button edge is
+        -- sampled. Use the preceding hover only for movement within the list.
+        local grab = track and y
+        if pointer.trig and pointer.type == "mouse" and layout.thumb_frame == state.frame_count - 1
+            and inside and x >= layout.left and y >= layout.top and y <= layout.down - 9
+            and (x < layout.arrow - 12 or track) and math.abs(y - layout.thumb_y) >= 3 then
+            grab = layout.thumb_y
+        end
+        if track and not pointer.down and pointer.type == "mouse" and math.abs(y - center) <= half then
+            layout.thumb_y, layout.thumb_frame = y, state.frame_count
+        end
+        if grab and state.pending_lclick then
+            state.pending_lclick = false
+            local offset = grab - center
+            drag = {layout = layout, kind = pointer.type, offset = math.abs(offset) <= half and offset or 0}
+        end
+        if track or drag then track_pointer(true) end
+        local target, wheel
+        if drag then
+            target = math.floor((y - drag.offset - start) * last / travel + 0.5)
+            drag.frame = state.frame_count
+            if not pointer.down then drag = nil end
+        elseif steps ~= 0 and not state.pending_lclick then
+            target, wheel = row + steps, true
+        else
+            return
+        end
+        return math.max(0, math.min(last, target)) * cols, wheel
+    end
+
+    -- SF1 main menu and item window.
+    ;(function()
+        local function active_screen(args)
+            if not state.focused or not cfg.enabled or state.clicks_blocked_by_ui or rebind.active then return end
+            return sdk.to_managed_object(args[2])
+        end
+
+        -- MainMenu._ButtonList uses three rows with different origins and a short Exit button.
+        local function menu_target(x, y)
+            local row, first, cols, left
+            if y >= 38 and y < 252 then
+                row, first, cols, left = 0, 0, 3, 40
+            elseif y >= 399 and y < 613 then
+                row, first, cols, left = 1, 3, 4, 28
+            elseif y >= 653 and y < 867 then
+                row, first, cols, left = 2, 7, 3, 28
+            else
+                return
+            end
+            local col = math.floor((x - left) / 356)
+            if col < 0 or col >= cols or x - left - col * 356 >= 316 then return end
+            if first + col == 9 and math.abs(y - 760) > 64 then return end
+            return first + col, row, col
+        end
+
+        install_hook("app.rr1.cSubscrn", "moveSubscrn", function(args)
+            local screen = active_screen(args)
+            local menu = safe_field(screen, "_MainMenu")
+            if not safe_call(menu, "isOpened") then return end
+            local _, inside, u, v = get_screen_mouse_coords(0)
+            local index, row, col
+            if inside then
+                index, row, col = menu_target(u * BASE_SCREEN_W, v * BASE_SCREEN_H)
+            else
+                local _, in_sub, _, _, x, y = get_screen_mouse_coords(1)
+                if not in_sub then return end
+                -- The personal status panel has a second Exit shortcut.
+                if math.abs(x - 220) <= 12 and math.abs(y - 168) <= 6 then
+                    index, row, col = 9, 2, 2
+                end
+            end
+            track_pointer(index)
+            local key
+            if state.pending_rclick and cfg.right_click_cancel then
+                state.pending_rclick = false
+                key = KEY_B
+            elseif index and (state.pending_lclick or should_hover_move_cursor()) then
+                local previous = safe_field(screen, "mSelNo")
+                if previous ~= index then
+                    -- selNoSub rebuilds the active button from the row's remembered column.
+                    local lines = safe_field(screen, "mLine")
+                    local old_row = safe_field(screen, "mLineCtr")
+                    local ok, old_col = pcall(function() return lines[row] end)
+                    if not ok or not old_row or not previous then return end
+                    if not pcall(function() lines[row] = col end) then return end
+                    local moved = safe_set_field(screen, "mLineCtr", row)
+                    if moved then safe_call(screen, "selNoSub") end
+                    if not moved or safe_field(screen, "mSelNo") ~= index then
+                        pcall(function() lines[row] = old_col end)
+                        safe_set_field(screen, "mLineCtr", old_row)
+                        safe_set_field(screen, "mSelNo", previous)
+                        state.pending_lclick = false
+                        return
+                    end
+                    safe_call(menu, "setSelectedIndex", index)
+                end
+                if state.pending_lclick then
+                    state.pending_lclick = false
+                    key = index == 9 and KEY_B or KEY_A
+                end
+            end
+            if key then
+                local trg = safe_field(screen, "mKeyTrg")
+                if trg and safe_set_field(screen, "mKeyTrg", trg | key) then
+                    state.injected_count = state.injected_count + 1
+                end
+            end
+        end, function(retval) return retval end)
+
+        local key_items = {sub = true, left = 9, top = 40, bottom = 104, rows = 4, cols = 2,
+            arrow = 243, up = 33, down = 111, thumb_half = 8}
+
+        install_hook("app.rr1.cSubItem", "move", function(args)
+            local screen = active_screen(args)
+            local p = safe_field(screen, "mParam")
+            -- Some item descriptions wait for a page turn while the list stays interactive.
+            if safe_field(p, "mRno0") ~= 3 or state.in_choice_dialog then return end
+            local sub = safe_field(p, "isSubCardWindow")
+            if sub == nil then return end
+            local _, inside, _, _, x, y = get_screen_mouse_coords(1)
+            local footer = y >= 115 and y < 124
+            local switch = inside and ((y < 16 and math.abs(x - (sub and 239 or 16)) <= 10)
+                or (footer and x >= (sub and 195 or 201) and x < 232))
+            local exit = inside and footer and x >= 232
+            track_pointer(switch or exit)
+            if inside and state.pending_rclick and cfg.right_click_cancel then
+                state.pending_rclick = false
+                inject_dialog_key(KEY_B, nil)
+                return
+            elseif state.pending_lclick and (switch or exit) then
+                state.pending_lclick = false
+                inject_dialog_key(exit and KEY_B or (sub and KEY_R or KEY_L), nil)
+                return
+            end
+
+            -- Each tab remembers its top row, visible row and column independently.
+            local side = sub and "L" or "R"
+            local count = safe_field(p, sub and "mSubCardNum" or "mKeyItemNum")
+            local first = safe_field(p, "mSelNo" .. side)
+            if not count or count <= 0 or not first then return end
+            local target, wheel
+            if not sub then target, wheel = scroll_target(key_items, first * 2, count, x, y, inside) end
+            local top = target and target // 2 or first
+            local row, col = math.floor((y - 40) / 16), x >= 121 and 1 or 0
+            local hit = inside and x >= 9 and x < 234 and row >= 0 and row < (sub and 3 or 4)
+                and (top + row) * 2 + col < count
+            if hit then track_pointer(true) end
+            if not target and not (hit and (state.pending_lclick or should_hover_move_cursor())) then return end
+            local old_row, old_col = safe_field(p, "mCurNo" .. side), safe_field(p, "mCurFlag" .. side)
+            if not old_row or not old_col then return end
+            if target and not (wheel and cfg.hover_moves_cursor and hit) then
+                row, col = old_row, old_col
+                if (top + row) * 2 + col >= count then col = 0 end
+            end
+            if top ~= first or row ~= old_row or col ~= old_col then
+                if not safe_set_field(p, "mSelNo" .. side, top)
+                    or not safe_set_field(p, "mCurNo" .. side, row)
+                    or not safe_set_field(p, "mCurFlag" .. side, col) then return end
+                safe_call(safe_field(screen, "mItemWindowGUI"),
+                    sub and "setSubCardSelectItem" or "setKeyItemSelectItem", top, row, col)
+                local refresh = safe_field(p, "mRefleshMess")
+                if refresh then pcall(function() refresh[sub and 0 or 1] = true end) end
+            end
+            if not target and state.pending_lclick then
+                state.pending_lclick = false
+                if sub then inject_dialog_key(KEY_A, nil) end
+            end
+        end, function(retval) return retval end)
+    end)()
+
     local function install_sf2_screens()
         -- SF2 main menu. The displayed order is the inverse of cSubMenu._MenuTbl.
         local menu_ids = {0, 1, 8, 4, 2, 3, 5, 6, 7}
@@ -4257,56 +4452,6 @@ do
             local refresh = safe_field(page, "mRefleshMess")
             if refresh then pcall(function() refresh[tab] = true end) end
             return true
-        end
-
-        local function scroll_target(layout, first, count, x, y, inside)
-            local group = layout.group or layout
-            local steps = state.scroll_list == group and kb_state.scroll_steps or 0
-            state.scroll_list, state.scroll_frame = group, state.frame_count
-            kb_state.scroll_steps = 0
-            local cols = layout.cols or 1
-            local last = math.ceil(count / cols) - layout.rows
-            if drag and (drag.layout ~= layout or drag.kind ~= pointer.type
-                or state.frame_count - drag.frame > 1 or state.pending_lclick) then drag = nil end
-            if last <= 0 then drag = nil; return end
-
-            local row = first // cols
-            local track = inside and math.abs(x - layout.arrow) <= 8
-                and y > layout.up + 9 and y < layout.down - 9
-            -- Short lists have a taller thumb. Keep the grab point fixed.
-            local track_height = layout.down - layout.up - 22
-            local half = math.max(11, math.floor(track_height * layout.rows / (last + layout.rows) / 2))
-            local start, finish = layout.up + 11 + half, layout.down - 11 - half
-            local travel = finish - start
-            local center = start + travel * row / last
-            -- A fast mouse drag can leave the thumb before the button edge is
-            -- sampled. Use the preceding hover only for movement within the list.
-            local grab = track and y
-            if pointer.trig and pointer.type == "mouse" and layout.thumb_frame == state.frame_count - 1
-                and inside and x >= layout.left and y >= layout.top and y <= layout.down - 9
-                and (x < layout.arrow - 12 or track) and math.abs(y - layout.thumb_y) >= 3 then
-                grab = layout.thumb_y
-            end
-            if track and not pointer.down and pointer.type == "mouse" and math.abs(y - center) <= half then
-                layout.thumb_y, layout.thumb_frame = y, state.frame_count
-            end
-            if grab and state.pending_lclick then
-                state.pending_lclick = false
-                local offset = grab - center
-                drag = {layout = layout, kind = pointer.type, offset = math.abs(offset) <= half and offset or 0}
-            end
-            if track or drag then track_pointer(true) end
-            local target, wheel
-            if drag then
-                target = math.floor((y - drag.offset - start) * last / travel + 0.5)
-                drag.frame = state.frame_count
-                if not pointer.down then drag = nil end
-            elseif steps ~= 0 and not state.pending_lclick then
-                target, wheel = row + steps, true
-            else
-                return
-            end
-            return math.max(0, math.min(last, target)) * cols, wheel
         end
 
         local icon_grid = {left = 33, top = 39, bottom = 160, cols = 5, rows = 3, arrow = 217.5, up = 58, down = 141}

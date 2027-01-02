@@ -13,6 +13,7 @@ Both **Mouse** and **Touchscreen** coexist cleanly in one unified pointer pipeli
 
 ### 2. SF1/SF2 Field Touch Access & SF3 Universal SubScreens / Popups
 - **SF1 & SF2 Field Touch Access (`app.cTouchAccessManager`)**: Click or tap interactive field Wave Holes, Transer/Star Carrier icons, Comps (`PLUG_IN`), and Warps directly on screen.
+- **SF1 Main Menu and Items** — Click the Transer to open the menu, then click a button to enter its screen. Both Exit buttons work. In Items, use the arrows or footer shortcuts to switch tabs. Click a Sub Card to use it or a Key Item to read its description. Scroll Key Items with the wheel or drag the scrollbar.
 - **SF3 Universal SubScreens & Field Popups (`app.rr3.cSubscrnPrmTouch` / `cSubscrn.getTouchResult`)**: Unified Z-order hitbox bridge covering SF3 bottom-screen menus, Hunter-VG popups, tabs, and buttons across `cSubControl`.
 - **SF3 Battle Cards (`app.rr3.cSubFolder`)** supports folder selection, folder actions, card selection, sorting menus and Card Box filters. Use the wheel to scroll one row at a time, click the arrows to turn pages, or drag the scrollbar.
 - **SF3 Library (`app.rr3.cSubLibrary`)** supports switching between Standard, MEGA and GIGA, selecting cards to view their details, scrolling with the wheel, paging with the arrows and dragging the scrollbar.
